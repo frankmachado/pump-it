@@ -204,6 +204,16 @@ export async function updatePublicWorkoutCheckin(firebaseUrl, user, postId, chec
   if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
 }
 
+export async function deletePublicWorkoutCheckin(firebaseUrl, user, postId) {
+  const root = getFirebaseDatabaseRoot(firebaseUrl);
+  if (!root || !user?.uid || !postId) throw new Error('Firebase, usuário ou check-in ausente.');
+
+  const token = await user.getIdToken();
+  const url = `${root}/publicCheckins/${encodeURIComponent(postId)}.json?auth=${encodeURIComponent(token)}`;
+  const res = await fetch(url, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
+}
+
 export async function updatePublicWorkoutCheckinPhoto(firebaseUrl, user, postId, photoDataUrl) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !user?.uid || !postId) throw new Error('Firebase, usuário ou check-in ausente.');

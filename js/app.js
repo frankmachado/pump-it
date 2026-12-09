@@ -15,6 +15,7 @@ import {
   fetchPublicWorkoutCheckins,
   savePublicWorkoutCheckin,
   updatePublicWorkoutCheckin,
+  deletePublicWorkoutCheckin,
   updatePublicWorkoutCheckinPhoto,
   callGeminiApi,
   parseAiJson,
@@ -634,7 +635,10 @@ function renderCheckinsView() {
             <div class="flex shrink-0 items-center gap-2">
               <span class="rounded-full bg-brand/15 px-2.5 py-1 text-[10px] font-bold text-brand">Check-in</span>
               ${checkin.profileKey === accountProfileKey && checkin.uid === authUser?.uid
-                ? `<button type="button" onclick="openManualActivityCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-surface-850 px-3 py-1.5 text-[10px] font-bold text-brand">Editar</button>`
+                ? `
+                    <button type="button" onclick="openManualActivityCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-surface-850 px-3 py-1.5 text-[10px] font-bold text-brand">Editar</button>
+                    <button type="button" onclick="confirmDeleteCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-rose-500/10 px-3 py-1.5 text-[10px] font-bold text-rose-300">Excluir</button>
+                  `
                 : ''}
             </div>
           </div>
@@ -731,7 +735,10 @@ function renderCheckinsView() {
           <div class="flex shrink-0 flex-col items-end gap-2">
             <span class="text-brand">✓</span>
             ${canEditCheckin(checkin)
-              ? `<button type="button" onclick="openManualActivityCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-surface-850 px-3 py-1.5 text-[10px] font-bold text-brand">Editar</button>`
+              ? `
+                  <button type="button" onclick="openManualActivityCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-surface-850 px-3 py-1.5 text-[10px] font-bold text-brand">Editar</button>
+                  <button type="button" onclick="confirmDeleteCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-rose-500/10 px-3 py-1.5 text-[10px] font-bold text-rose-300">Excluir</button>
+                `
               : ''}
           </div>
         </div>
@@ -1037,6 +1044,75 @@ function cancelManualActivityCheckin() {
   manualActivityCheckinPostId = null;
   manualActivityPhotoDataUrl = '';
   closeModal();
+}
+
+function confirmDeleteCheckin(checkinId) {
+  const checkin = findCheckinForEditing(checkinId);
+  if (!checkin || !canEditCheckin(checkin)) {
+    showToast('Você só pode excluir atividades do seu perfil.', 'error');
+    return;
+  }
+
+  openModal(`
+    <div class="mb-4">
+      <h3 class="font-display text-lg font-black text-white">Excluir atividade?</h3>
+      <p class="mt-2 text-sm text-slate-300">“${escapeHtml(checkin.workoutName || 'Atividade')}” será removida do calendário, do seu histórico e do feed.</p>
+      <p id="delete-checkin-error" role="alert" class="mt-3 hidden text-xs text-rose-300"></p>
+    </div>
+    <div class="space-y-2">
+      <button id="confirm-delete-checkin" type="button" onclick="deleteCheckin('${escapeAttr(checkinId)}')" class="w-full rounded-full bg-rose-500 py-3 text-xs font-extrabold text-white">Excluir atividade</button>
+      <button type="button" onclick="closeModal()" class="w-full rounded-full bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
+    </div>
+  `);
+}
+
+async function deleteCheckin(checkinId) {
+  const checkin = findCheckinForEditing(checkinId);
+  if (!checkin || !canEditCheckin(checkin)) {
+    showToast('Você só pode excluir atividades do seu perfil.', 'error');
+    closeModal();
+    return;
+  }
+
+  const button = document.getElementById('confirm-delete-checkin');
+  const error = document.getElementById('delete-checkin-error');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Excluindo...';
+  }
+  if (error) {
+    error.textContent = '';
+    error.classList.add('hidden');
+  }
+
+  try {
+    if (checkin.postId) {
+      await deletePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, checkin.postId);
+    }
+
+    const profile = appData.profiles[accountProfileKey];
+    if (profile && Array.isArray(profile.checkins)) {
+      const localIds = new Set([checkin.localHistoryId, checkin.postId, checkin.id].filter(Boolean));
+      profile.checkins = profile.checkins.filter(item =>
+        !localIds.has(item.id) && !localIds.has(item.postId)
+      );
+      await saveData(true);
+    }
+
+    closeModal();
+    showToast('Atividade excluída.', 'success');
+    loadPublicWorkoutCheckins();
+  } catch (deleteError) {
+    console.error('Erro ao excluir atividade:', deleteError);
+    if (error) {
+      error.textContent = `Não foi possível excluir a atividade. Confira as regras publicCheckins no Firebase. ${deleteError.message}`;
+      error.classList.remove('hidden');
+    }
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Tentar excluir novamente';
+    }
+  }
 }
 
 function updateHeaderAndNavUI() {
@@ -3249,6 +3325,8 @@ Object.assign(window, {
   openManualActivityCheckin,
   saveManualActivityCheckin,
   cancelManualActivityCheckin,
+  confirmDeleteCheckin,
+  deleteCheckin,
   handleManualActivityPhoto,
   clearManualActivityPhoto,
   handleWorkoutCheckinPhoto,
