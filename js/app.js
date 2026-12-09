@@ -1,4 +1,4 @@
-import { DEFAULT_DATA } from './data.js';
+import { DEFAULT_DATA, normalizeWarmupSets } from './data.js';
 import {
   loadPersistedState,
   savePersistedState,
@@ -132,13 +132,14 @@ function isValidAiWorkoutProgram(workouts) {
     ) return false;
 
     const validExercises = workout.exercises.every(exercise => {
+      const warmupSets = normalizeWarmupSets(exercise?.warmupSets);
       if (
         !exercise ||
         typeof exercise.name !== 'string' ||
         !exercise.name.trim() ||
-        !Number.isInteger(exercise.warmupSets) ||
-        exercise.warmupSets < 1 ||
-        exercise.warmupSets > 5 ||
+        !Number.isInteger(warmupSets) ||
+        warmupSets < 0 ||
+        warmupSets > 2 ||
         ![workoutRegion, 'core'].includes(exercise.region) ||
         !Array.isArray(exercise.muscleGroups) ||
         exercise.muscleGroups.length === 0
@@ -186,6 +187,13 @@ function formatDurationSeconds(value) {
 
 function formatCheckinDuration(checkin) {
   return formatDurationSeconds(getCheckinDurationSeconds(checkin));
+}
+
+function formatWarmupSetsLabel(value) {
+  const warmupSets = normalizeWarmupSets(value);
+  return warmupSets === 0
+    ? 'Sem aquecimento (músculo já aquecido)'
+    : `${warmupSets}x Aquecimento`;
 }
 
 function makePublicCheckinId() {
@@ -1467,7 +1475,7 @@ function ensureActiveSession(split) {
   const exercisesState = {};
   split.exercises.forEach(ex => {
     const ref = profile.refs[ex.name] || { weight: 10, reps: 10 };
-    const warmups = Array.from({ length: ex.warmupSets || 0 }, (_, idx) => ({
+    const warmups = Array.from({ length: normalizeWarmupSets(ex.warmupSets) }, (_, idx) => ({
       label: `Aq. ${idx + 1}`,
       weight: Math.max(0, Math.round((ref.weight || 10) * 0.5)),
       reps: ref.reps || 10,
@@ -1956,8 +1964,8 @@ function renderTreinarView() {
                   <h4 class="text-sm font-extrabold text-white truncate">${escapeHtml(ex.name)}</h4>
                   <button type="button" onclick="event.stopPropagation(); openExerciseVideoModal('${ex.id}')" class="w-6 h-6 rounded-full bg-brand/15 text-brand flex items-center justify-center shrink-0 text-[10px]">▶</button>
                 </div>
-                <div class="flex items-center gap-3 mt-1 text-[11px] text-slate-400">
-                  ${ex.warmupSets > 0 ? `<span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>${ex.warmupSets}</span>` : ''}
+                <div class="flex flex-wrap items-center gap-x-3 gap-y-1 mt-1 text-[11px] text-slate-400">
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>${escapeHtml(formatWarmupSetsLabel(ex.warmupSets))}</span>
                   <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-brand"></span>${ex.workingSets}</span>
                   <span>${escapeHtml(ex.repsRange)}</span>
                 </div>
@@ -1974,7 +1982,7 @@ function renderTreinarView() {
     const ex = split.exercises[safeIdx];
     const ref = profile.refs[ex.name] || { weight: 10, reps: 10 };
     const exState = session?.exercises?.[ex.id] || {
-      warmups: Array.from({ length: ex.warmupSets || 0 }, (_, i) => ({
+      warmups: Array.from({ length: normalizeWarmupSets(ex.warmupSets) }, (_, i) => ({
         label: `Aq. ${i + 1}`,
         weight: Math.max(0, Math.round((ref.weight || 10) * 0.5)),
         reps: ref.reps || 10,
@@ -2058,8 +2066,8 @@ function renderTreinarView() {
         </div>
 
         <div class="flex items-center justify-between gap-2 mb-3">
-          <div class="flex items-center gap-2.5 text-[11px] text-slate-400">
-            ${ex.warmupSets > 0 ? `<span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>${ex.warmupSets} aq.</span>` : ''}
+          <div class="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-slate-400">
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>${escapeHtml(formatWarmupSetsLabel(ex.warmupSets))}</span>
             <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-brand"></span>${ex.workingSets} válidas</span>
             <span>• ${escapeHtml(ex.repsRange)}</span>
           </div>
@@ -2311,7 +2319,7 @@ function openExerciseFormModal(splitId, exId = null) {
       <div class="grid grid-cols-3 gap-2">
         <div>
           <label class="block text-[11px] font-bold text-rose-300 mb-1">Aquecimento</label>
-          <input type="number" id="ex-form-warmup" min="0" max="5" value="${ex ? Number.isInteger(ex.warmupSets) ? ex.warmupSets : 1 : 1}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
+          <input type="number" id="ex-form-warmup" min="0" max="2" value="${ex ? normalizeWarmupSets(ex.warmupSets) : 0}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
         </div>
         <div>
           <label class="block text-[11px] font-bold text-brand mb-1">Séries Válidas</label>
@@ -2357,7 +2365,7 @@ function saveExerciseForm(event, splitId, exId) {
   const payload = {
     id: exId || `ex_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     name: document.getElementById('ex-form-name').value.trim(),
-    warmupSets: Math.max(0, parseInt(document.getElementById('ex-form-warmup').value, 10) || 0),
+    warmupSets: normalizeWarmupSets(document.getElementById('ex-form-warmup').value),
     workingSets: Math.max(1, parseInt(document.getElementById('ex-form-working').value, 10) || 3),
     rest: Math.max(15, parseInt(document.getElementById('ex-form-rest').value, 10) || appConfig.defaultRestSeconds || 120),
     repsRange: document.getElementById('ex-form-reps').value.trim() || '6-10 repetições',
@@ -2626,7 +2634,7 @@ function renderFichasView() {
                     <div class="min-w-0 flex-1">
                       <p class="text-xs font-extrabold text-white truncate">${escapeHtml(ex.name)}</p>
                       <p class="text-[11px] text-slate-400">
-                        ${ex.warmupSets > 0 ? `Aq: ${ex.warmupSets} • ` : ''}Válidas: ${ex.workingSets} • ${escapeHtml(ex.repsRange)} • ${ex.rest}s
+                        ${escapeHtml(formatWarmupSetsLabel(ex.warmupSets))} • Válidas: ${ex.workingSets} • ${escapeHtml(ex.repsRange)} • ${ex.rest}s
                       </p>
                     </div>
                     <div class="flex items-center gap-1 shrink-0">
@@ -2766,7 +2774,7 @@ Experiência e equipamentos de treino disponíveis: ${trainingSetup || 'não inf
 Prioridade ou área muscular desejada: ${trainingFocus || 'não especificada; distribua os focos de forma equilibrada com base no objetivo e perfil'}.
 As refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes.
 ${includeWorkout
-    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5, cada uma com 5 a 7 exercícios. Informe warmupSets explicitamente em todos os exercícios (1 a 3 séries de aquecimento conforme o tipo e a intensidade; compostos principais normalmente 2 a 3 e acessórios normalmente 1). Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
+    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5, cada uma com 5 a 7 exercícios. Defina warmupSets por exercício como inteiro 0, 1 ou 2, conforme a ordem dos exercícios, o grupamento já aquecido e a demanda articular. Use 2 séries no primeiro multiarticular pesado da sessão e no primeiro exercício de um grupamento ainda não trabalhado; use 1 em exercício intermediário de ângulo diferente ou máquina pesada quando o músculo já estiver aquecido; use 0 em isoladores e nos exercícios subsequentes do mesmo grupamento já aquecido/fadigado. Não atribua 1 ou 2 automaticamente a todos os exercícios. Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
 REGRA ANATÔMICA OBRIGATÓRIA: nunca misture exercícios ou grupos de membros inferiores (quadríceps, posteriores, glúteos, quadril, panturrilhas) com membros superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão. Cada exercício deve informar region e muscleGroups corretos; use region "core" apenas para abdômen. Não classifique um exercício incorretamente para contornar a regra. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.`
     : 'Retorne suggestedWorkouts como array vazio e não gere sessões de treino.'}
 Não invente dados pessoais que não foram fornecidos.`;
@@ -2775,7 +2783,12 @@ Não invente dados pessoais que não foram fornecidos.`;
 2. Nunca misture exercícios de membros inferiores (pernas, glúteos, quadril, panturrilhas) e superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão.
 3. Use a prioridade muscular descrita pelo usuário, objetivo, dados e perfil ${profile.name} para decidir dinamicamente quantos dias serão inferiores ou superiores. Nomeie e subdivida cada sessão pelo foco muscular específico; não aplique uma divisão padrão.
 4. Ordene as sessões para alternar regiões ou ênfases e assegurar recuperação: nenhum grupo muscular pode ser treinado em sessões consecutivas.
-Cada exercício deve incluir warmupSets explícito (1 a 3 conforme o exercício), region (upper, lower ou core) e muscleGroups coerentes; region core é somente para abdômen. Preserve exatamente a estrutura da dieta (dailyTargets, mealsPlan, strategyTip e alternatives) e retorne somente os campos definidos no schema JSON.`;
+5. Defina warmupSets como inteiro 0, 1 ou 2 conforme a ordem dos exercícios e o aquecimento muscular/articular da sessão:
+   - Use 2 no primeiro exercício multiarticular pesado da sessão e no primeiro exercício de um grupamento ainda não trabalhado no dia (ex.: agachamento livre, leg press, supino reto, puxada alta, stiff/terra).
+   - Use 1 em movimentos intermediários de ângulo diferente ou máquinas pesadas que exijam adaptação específica quando o músculo já recebeu fluxo sanguíneo.
+   - Use 0 em isoladores e exercícios subsequentes do mesmo grupamento já aquecido/fadigado (ex.: extensora após agachamento/leg press, rosca após remadas/puxadas, tríceps corda após supinos/desenvolvimentos, elevação lateral após desenvolvimento).
+   - Avalie a ordem e os músculos sinergistas de cada movimento; não repita aquecimentos por padrão em todos os exercícios.
+Cada exercício também deve incluir region (upper, lower ou core) e muscleGroups coerentes; region core é somente para abdômen. Preserve exatamente a estrutura da dieta (dailyTargets, mealsPlan, strategyTip e alternatives) e retorne somente os campos definidos no schema JSON.`;
     const payload = {
       systemInstruction: { parts: [{ text: workoutSystemInstruction }] },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -2821,7 +2834,7 @@ Cada exercício deve incluir warmupSets explícito (1 a 3 conforme o exercício)
                       type: 'OBJECT',
                       properties: {
                         name: { type: 'STRING' },
-                        warmupSets: { type: 'NUMBER' },
+                        warmupSets: { type: 'NUMBER', minimum: 0, maximum: 2 },
                         workingSets: { type: 'NUMBER' },
                         repsRange: { type: 'STRING' },
                         region: { type: 'STRING', enum: ['upper', 'lower', 'core'] },
@@ -2893,7 +2906,7 @@ function applyAiWorkoutToFichas() {
     exercises: workout.exercises.map((ex, exerciseIndex) => ({
       id: `ex_ai_${createdAt}_${splitIndex}_${exerciseIndex}`,
       name: ex.name,
-      warmupSets: Math.min(5, Math.max(1, Math.round(Number(ex.warmupSets) || 1))),
+      warmupSets: normalizeWarmupSets(ex.warmupSets),
       workingSets: Math.max(1, Math.round(ex.workingSets || 3)),
       repsRange: ex.repsRange || '8-12 repetições',
       rest: appConfig.defaultRestSeconds || 120,

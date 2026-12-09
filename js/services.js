@@ -1,4 +1,4 @@
-import { STORAGE_KEY, CONFIG_KEY, DEFAULT_CONFIG, DEFAULT_DATA } from './data.js';
+import { STORAGE_KEY, CONFIG_KEY, DEFAULT_CONFIG, DEFAULT_DATA, normalizeWarmupSets } from './data.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
 import {
   GoogleAuthProvider,
@@ -278,7 +278,19 @@ export function parseAiJson(rawText) {
     .replace(/^```\s*/i, '')
     .replace(/```\s*$/i, '')
     .trim();
-  return JSON.parse(cleaned);
+  const parsed = JSON.parse(cleaned);
+  if (Array.isArray(parsed?.suggestedWorkouts)) {
+    parsed.suggestedWorkouts.forEach(workout => {
+      if (Array.isArray(workout?.exercises)) {
+        workout.exercises.forEach(exercise => {
+          if (exercise && typeof exercise === 'object') {
+            exercise.warmupSets = normalizeWarmupSets(exercise.warmupSets);
+          }
+        });
+      }
+    });
+  }
+  return parsed;
 }
 
 function buildLocalFallbackWorkouts(trainingFocus = '') {
@@ -299,7 +311,7 @@ function buildLocalFallbackWorkouts(trainingFocus = '') {
 
   const exercise = (name, region, muscleGroup, workingSets = 3, repsRange = '8-12 repetições') => ({
     name,
-    warmupSets: 1,
+    warmupSets: 0,
     workingSets,
     repsRange,
     region,
@@ -507,7 +519,25 @@ function buildLocalFallbackWorkouts(trainingFocus = '') {
         }
         if (exercises.length >= 6) break;
     }
-    return { ...routine, exercises };
+    const warmedGroups = new Set();
+    const intermediateMovementPattern = /leg press|supino|remada|puxada|desenvolvimento|flexora sentada/;
+    const synergisticGroupsFor = name => {
+      if (/supino|crucifixo|crossover/.test(name)) return ['triceps', 'ombros'];
+      if (/desenvolvimento/.test(name)) return ['triceps'];
+      if (/remada|puxada|face pull/.test(name)) return ['biceps', 'ombro_posterior'];
+      if (/agachamento|leg press|afundo|passada/.test(name)) return ['gluteos', 'quadriceps'];
+      if (/romeno|stiff|terra|flexora/.test(name)) return ['posterior', 'gluteos'];
+      return [];
+    };
+    const preparedExercises = exercises.map(exerciseItem => {
+      const normalizedName = exerciseItem.name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+      const groups = [...new Set([...(exerciseItem.muscleGroups || []), ...synergisticGroupsFor(normalizedName)])];
+      const hasNewGroup = groups.some(group => !warmedGroups.has(group));
+      const warmupSets = hasNewGroup ? 2 : intermediateMovementPattern.test(normalizedName) ? 1 : 0;
+      groups.forEach(group => warmedGroups.add(group));
+      return { ...exerciseItem, warmupSets: normalizeWarmupSets(warmupSets) };
+    });
+    return { ...routine, exercises: preparedExercises };
   };
   const lowerIndex = { value: 0 };
   const upperIndex = { value: 0 };

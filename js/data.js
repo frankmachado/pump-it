@@ -1,6 +1,10 @@
 export const STORAGE_KEY = 'pump_it_data_clean_v1';
 export const CONFIG_KEY = 'pump_it_config_clean_v1';
 
+export function normalizeWarmupSets(value) {
+  return Number.isFinite(Number(value)) ? Number(value) : 0;
+}
+
 export const DEFAULT_CONFIG = {
   activeProfile: 'bakkari',
   selectedSplitId: '',
