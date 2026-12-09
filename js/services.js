@@ -1,6 +1,6 @@
 import { STORAGE_KEY, CONFIG_KEY, DEFAULT_CONFIG, DEFAULT_DATA, normalizeWarmupSets } from './data.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
-import { getDatabase, onValue, ref } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js';
+import { getDatabase, onValue, ref, runTransaction } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js';
 import {
   GoogleAuthProvider,
   OAuthProvider,
@@ -45,6 +45,108 @@ export function watchFirebaseAccountData(config, user, onData, onError) {
     snapshot => onData(snapshot.val()),
     onError
   );
+}
+
+function cloneValue(value) {
+  return value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+}
+
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function valuesMatch(first, second) {
+  return JSON.stringify(first) === JSON.stringify(second);
+}
+
+function getArrayItemKey(item) {
+  if (!isRecord(item)) return null;
+  if (typeof item.id === 'string' || typeof item.id === 'number') return `id:${item.id}`;
+  if (typeof item.day === 'number') return `day:${item.day}`;
+  return null;
+}
+
+function mergeKeyedArray(remote, base, local) {
+  const toMap = values => new Map(values.map(item => [getArrayItemKey(item), item]));
+  const remoteMap = toMap(remote);
+  const baseMap = toMap(base);
+  const localMap = toMap(local);
+  const merged = new Map(remoteMap);
+
+  baseMap.forEach((baseItem, key) => {
+    if (!localMap.has(key)) {
+      if (remoteMap.has(key) && valuesMatch(remoteMap.get(key), baseItem)) merged.delete(key);
+      return;
+    }
+    const localItem = localMap.get(key);
+    if (valuesMatch(localItem, baseItem)) return;
+    merged.set(
+      key,
+      remoteMap.has(key)
+        ? mergeChangedValue(remoteMap.get(key), baseItem, localItem)
+        : cloneValue(localItem)
+    );
+  });
+
+  localMap.forEach((localItem, key) => {
+    if (!baseMap.has(key) && !remoteMap.has(key)) merged.set(key, cloneValue(localItem));
+    else if (!baseMap.has(key) && remoteMap.has(key)) {
+      merged.set(key, mergeChangedValue(remoteMap.get(key), {}, localItem));
+    }
+  });
+
+  const orderedKeys = [...remoteMap.keys(), ...[...localMap.keys()].filter(key => !remoteMap.has(key))];
+  return orderedKeys.filter(key => merged.has(key)).map(key => merged.get(key));
+}
+
+function mergeChangedArray(remote, base, local) {
+  const arraysHaveKeys = [remote, base, local].every(values =>
+    values.every(item => getArrayItemKey(item) !== null) &&
+    new Set(values.map(getArrayItemKey)).size === values.length
+  );
+  if (arraysHaveKeys) return mergeKeyedArray(remote, base, local);
+
+  const baseIsLocalPrefix = base.every((item, index) => valuesMatch(item, local[index]));
+  const baseIsRemotePrefix = base.every((item, index) => valuesMatch(item, remote[index]));
+  if (baseIsLocalPrefix && baseIsRemotePrefix) {
+    const additions = [...remote.slice(base.length), ...local.slice(base.length)];
+    const merged = [...base];
+    additions.forEach(item => {
+      if (!merged.some(existing => valuesMatch(existing, item))) merged.push(cloneValue(item));
+    });
+    return merged;
+  }
+  return cloneValue(local);
+}
+
+function mergeChangedValue(remote, base, local) {
+  if (valuesMatch(local, base)) return cloneValue(remote);
+  if (isRecord(remote) && isRecord(base) && isRecord(local)) {
+    const merged = cloneValue(remote);
+    const keys = new Set([...Object.keys(base), ...Object.keys(local)]);
+    keys.forEach(key => {
+      if (!Object.hasOwn(local, key)) {
+        if (Object.hasOwn(base, key) && valuesMatch(remote[key], base[key])) delete merged[key];
+        return;
+      }
+      if (!Object.hasOwn(base, key)) {
+        if (!Object.hasOwn(remote, key)) merged[key] = cloneValue(local[key]);
+        else merged[key] = mergeChangedValue(remote[key], {}, local[key]);
+        return;
+      }
+      if (valuesMatch(local[key], base[key])) return;
+      if (!Object.hasOwn(remote, key)) {
+        merged[key] = cloneValue(local[key]);
+        return;
+      }
+      merged[key] = mergeChangedValue(remote[key], base[key], local[key]);
+    });
+    return merged;
+  }
+  if (Array.isArray(remote) && Array.isArray(base) && Array.isArray(local)) {
+    return mergeChangedArray(remote, base, local);
+  }
+  return cloneValue(local);
 }
 
 export function authenticateWithEmail(config, email, password, createAccount = false) {
@@ -148,13 +250,22 @@ async function firebaseUserRequest(firebaseUrl, user, path, options = {}) {
   return res.json();
 }
 
-export async function syncPushFirebase(data, firebaseUrl, user) {
-  await firebaseUserRequest(firebaseUrl, user, 'appData', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(data)
-  });
-  return true;
+export async function syncPushFirebase(data, config, user, baseData = null) {
+  if (!user?.uid) throw new Error('Usuário Firebase ausente.');
+  const databaseUrl = getFirebaseDatabaseRoot(config.firebaseUrl);
+  if (!databaseUrl) throw new Error('URL do Realtime Database ausente.');
+  const database = getDatabase(getFirebaseApp(config), databaseUrl);
+  const result = await runTransaction(
+    ref(database, `users/${user.uid}/appData`),
+    currentData => {
+      if (currentData === null) return cloneValue(data);
+      if (baseData === null) return currentData;
+      return mergeChangedValue(currentData, baseData, data);
+    },
+    { applyLocally: false }
+  );
+  if (!result.committed) throw new Error('O Firebase não confirmou a sincronização dos dados.');
+  return result.snapshot.val();
 }
 
 export function syncPullFirebase(firebaseUrl, user) {

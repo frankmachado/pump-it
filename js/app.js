@@ -223,6 +223,7 @@ let hasUnpushedLocalChanges = false;
 let localDataRevision = 0;
 let cloudSyncIntervalId = null;
 let cloudPushDebounceId = null;
+let cloudBaseData = null;
 
 function createAccountProfile(name = 'Meu perfil') {
   const profile = JSON.parse(JSON.stringify(DEFAULT_DATA.profiles.raissa));
@@ -291,6 +292,7 @@ async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu per
   const cloudData = await syncPullFirebase(appConfig.firebaseUrl, user);
   if (cloudData && Array.isArray(cloudData.sharedSplits) && cloudData.profiles) {
     appData = getAccountData(cloudData, profileKey, profileName);
+    cloudBaseData = getAccountData(cloudData, profileKey, profileName);
   } else {
     const isLegacyProfile = profileKey === 'bakkari' || profileKey === 'raissa';
     let source = isLegacyProfile && hasUsefulProfileData(legacyLocalData, profileKey) ? legacyLocalData : null;
@@ -305,7 +307,8 @@ async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu per
       }
     }
     appData = getAccountData(source || DEFAULT_DATA, profileKey, profileName);
-    await syncPushFirebase(appData, appConfig.firebaseUrl, user);
+    const syncedData = await syncPushFirebase(getAccountData(appData), appConfig, user);
+    cloudBaseData = getAccountData(syncedData, profileKey, profileName);
     if (migrationWarning) showToast(migrationWarning, 'error');
   }
   hasUnpushedLocalChanges = false;
@@ -346,6 +349,10 @@ function startFirebaseAuthListener() {
   stopWatchingAuth = null;
   authUser = null;
   accountProfileKey = null;
+  cloudBaseData = null;
+  hasUnpushedLocalChanges = false;
+  cloudPushRequired = false;
+  cloudPushPending = false;
   if (!isFirebaseConfigured()) {
     authReady = true;
     setSyncStatus('local', 'Faça login para sincronizar');
@@ -368,6 +375,10 @@ function startFirebaseAuthListener() {
         const wasAuthenticated = Boolean(authUser);
         authUser = null;
         accountProfileKey = null;
+        cloudBaseData = null;
+        hasUnpushedLocalChanges = false;
+        cloudPushRequired = false;
+        cloudPushPending = false;
         authReady = true;
         setSyncStatus('local', 'Faça login para sincronizar');
         if (wasAuthenticated) {
@@ -534,6 +545,7 @@ function startAccountDataListener(user) {
       if (JSON.stringify(accountData) === JSON.stringify(getAccountData(appData))) return;
       localDataRevision += 1;
       appData = accountData;
+      cloudBaseData = accountData;
       savePersistedState(appData, appConfig);
       renderApp();
       setSyncStatus('online', 'Nuvem Ativa');
@@ -557,16 +569,31 @@ async function pushToFirebase(silent = false) {
   const revisionAtStart = localDataRevision;
   try {
     setSyncStatus('syncing', 'Sincronizando...');
-    await syncPushFirebase(getAccountData(appData), appConfig.firebaseUrl, authUser);
+    const cloudData = await syncPushFirebase(
+      getAccountData(appData),
+      appConfig,
+      authUser,
+      cloudBaseData
+    );
+    cloudBaseData = getAccountData(cloudData);
     if (revisionAtStart === localDataRevision) {
+      const mergedData = getAccountData(cloudData);
+      if (JSON.stringify(mergedData) !== JSON.stringify(getAccountData(appData))) {
+        appData = mergedData;
+        savePersistedState(appData, appConfig);
+        renderApp();
+      }
       hasUnpushedLocalChanges = false;
       cloudPushRequired = false;
+    } else {
+      cloudPushRequired = true;
     }
     appConfig.lastSyncedAt = new Date().toISOString();
     savePersistedState(appData, appConfig);
     setSyncStatus('online', 'Nuvem Ativa');
     if (!silent) showToast('Dados enviados para a nuvem!', 'success');
   } catch (e) {
+    console.error('Erro ao enviar dados para o Firebase:', e);
     setSyncStatus('error', 'Erro na Nuvem');
     if (!silent) showToast('Falha ao sincronizar com Firebase.', 'error');
   } finally {
@@ -592,19 +619,30 @@ async function pullFromFirebase(silent = false) {
     if (cloudData && Array.isArray(cloudData.sharedSplits) && cloudData.profiles) {
       if (revisionAtStart !== localDataRevision) {
         hasUnpushedLocalChanges = true;
-      } else if (JSON.stringify(getAccountData(cloudData)) !== JSON.stringify(getAccountData(appData))) {
-        appData = getAccountData(cloudData);
-        savePersistedState(appData, appConfig);
-        renderApp();
+      } else {
+        const accountData = getAccountData(cloudData);
+        cloudBaseData = accountData;
+        if (JSON.stringify(accountData) !== JSON.stringify(getAccountData(appData))) {
+          appData = accountData;
+          savePersistedState(appData, appConfig);
+          renderApp();
+        }
       }
       if (revisionAtStart === localDataRevision) hasUnpushedLocalChanges = false;
     } else if (!cloudData) {
-      await syncPushFirebase(getAccountData(appData), appConfig.firebaseUrl, authUser);
+      const syncedData = await syncPushFirebase(
+        getAccountData(appData),
+        appConfig,
+        authUser,
+        cloudBaseData
+      );
+      cloudBaseData = getAccountData(syncedData);
       if (revisionAtStart === localDataRevision) hasUnpushedLocalChanges = false;
     }
     setSyncStatus('online', 'Nuvem Ativa');
     if (!silent) showToast('Dados sincronizados da nuvem!', 'success');
   } catch (e) {
+    console.error('Erro ao buscar dados do Firebase:', e);
     setSyncStatus('error', 'Erro na Nuvem');
     if (!silent) showToast('Não foi possível conectar ao Firebase.', 'error');
   } finally {
