@@ -33,6 +33,9 @@ let accountProfileKey = null;
 let authMode = 'signin';
 let authError = '';
 let stopWatchingAuth = null;
+let pendingProfileAvatarDataUrl = null;
+let profileAvatarError = '';
+let profileAvatarCompressing = false;
 
 let aiLoading = false;
 let lastPhotoAnalysis = null;
@@ -263,6 +266,9 @@ function isFirebaseConfigured() {
 async function loadAuthenticatedAccount(user, profileKey) {
   accountProfileKey = profileKey;
   appConfig.activeProfile = profileKey;
+  pendingProfileAvatarDataUrl = null;
+  profileAvatarError = '';
+  profileAvatarCompressing = false;
   const cloudData = await syncPullFirebase(appConfig.firebaseUrl, user);
   if (cloudData && Array.isArray(cloudData.sharedSplits) && cloudData.profiles) {
     appData = getAccountData(cloudData, profileKey);
@@ -356,7 +362,11 @@ async function assignAccountProfile(event) {
   event.preventDefault();
   if (!authUser) return;
   const profileKey = document.getElementById('account-profile-key')?.value;
-  if (profileKey !== 'bakkari' && profileKey !== 'raissa') return;
+  if (profileKey !== 'raissa') {
+    authError = 'A conta master Bakkari já está reservada. Esta conta pode ser vinculada somente ao perfil Raíssa.';
+    renderApp();
+    return;
+  }
   try {
     await saveAccountProfile(appConfig.firebaseUrl, authUser, profileKey);
     await loadAuthenticatedAccount(authUser, profileKey);
@@ -545,6 +555,10 @@ function startCloudSync() {
 /* ==================== HELPERS & NAVIGATION ==================== */
 function getProfile() {
   return appData.profiles[appConfig.activeProfile] || appData.profiles.bakkari;
+}
+
+function isMasterAccount() {
+  return Boolean(authUser && accountProfileKey === 'bakkari');
 }
 
 function getVisibleSplits() {
@@ -1263,7 +1277,15 @@ function updateHeaderAndNavUI() {
     }`;
     btnB.classList.toggle('hidden', accountProfileKey === 'raissa');
     btnR.classList.toggle('hidden', accountProfileKey === 'bakkari');
+    const activeProfileButton = accountProfileKey === 'bakkari' ? btnB : btnR;
+    if (activeProfileButton && authUser) {
+      const profile = getProfile();
+      activeProfileButton.innerHTML = `${profile.avatarDataUrl ? `<img src="${escapeAttr(profile.avatarDataUrl)}" alt="" class="h-5 w-5 rounded-full object-cover" />` : ''}<span>${escapeHtml(profile.name)}</span>`;
+    }
   }
+
+  const settingsLabel = document.querySelector('#nav-config span');
+  if (settingsLabel) settingsLabel.textContent = isMasterAccount() ? 'Config' : 'Perfil';
 
   document.querySelectorAll('.nav-btn').forEach(btn => {
     const isActive = btn.id === `nav-${currentTab}`;
@@ -3386,6 +3408,10 @@ function renderEvolucaoView() {
 /* ==================== TAB 5: CONFIGURAÇÕES ==================== */
 function saveGeneralSettings(event) {
   event.preventDefault();
+  if (!isMasterAccount()) {
+    showToast('Somente a conta master Bakkari pode alterar estas configurações.', 'error');
+    return;
+  }
   appConfig.firebaseUrl = document.getElementById('cfg-firebase-url').value.trim();
   appConfig.firebaseApiKey = document.getElementById('cfg-firebase-api-key').value.trim();
   appConfig.firebaseAuthDomain = document.getElementById('cfg-firebase-auth-domain').value.trim();
@@ -3404,6 +3430,10 @@ function saveGeneralSettings(event) {
 }
 
 function exportBackupJson() {
+  if (!isMasterAccount()) {
+    showToast('Somente a conta master Bakkari pode exportar o backup completo.', 'error');
+    return;
+  }
   const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
@@ -3415,6 +3445,10 @@ function exportBackupJson() {
 }
 
 function importBackupJson(event) {
+  if (!isMasterAccount()) {
+    showToast('Somente a conta master Bakkari pode importar backups.', 'error');
+    return;
+  }
   const file = event.target.files[0];
   if (!file) return;
   const reader = new FileReader();
@@ -3437,6 +3471,10 @@ function importBackupJson(event) {
 }
 
 function clearAllDataToCleanState() {
+  if (!isMasterAccount()) {
+    showToast('Somente a conta master Bakkari pode zerar todos os dados.', 'error');
+    return;
+  }
   appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
   appConfig.selectedSplitId = '';
   appConfig.activeExerciseIndex = 0;
@@ -3447,6 +3485,10 @@ function clearAllDataToCleanState() {
 
 function saveFirebaseAuthSettings(event) {
   event.preventDefault();
+  if (authUser && !isMasterAccount()) {
+    showToast('Somente a conta master Bakkari pode alterar configurações do Firebase.', 'error');
+    return;
+  }
   appConfig.firebaseUrl = document.getElementById('login-firebase-url').value.trim();
   appConfig.firebaseApiKey = document.getElementById('login-firebase-api-key').value.trim();
   appConfig.firebaseAuthDomain = document.getElementById('login-firebase-auth-domain').value.trim();
@@ -3514,15 +3556,6 @@ function renderLoginView() {
         <button type="button" onclick="signInWithProvider('apple')" ${firebaseConfigured ? '' : 'disabled'} class="w-full py-3 rounded-full bg-black border border-white/20 text-white font-bold text-sm disabled:opacity-40">🍎 &nbsp; Continuar com Apple</button>
         ${!firebaseConfigured ? '<p class="text-center text-[11px] text-amber-300">Crie e configure o projeto Firebase acima para habilitar o login.</p>' : ''}
       </div>
-      ${firebaseConfigured ? `
-        <details class="text-center text-xs text-slate-500">
-          <summary class="cursor-pointer">Configuração Firebase</summary>
-          <form onsubmit="saveFirebaseAuthSettings(event)" class="glass-card text-left rounded-3xl p-4 mt-3 space-y-2">
-            ${renderFirebaseConfigFields('login')}
-            <button type="submit" class="w-full mt-3 py-3 rounded-full bg-surface-850 text-brand font-bold text-xs">Atualizar configuração</button>
-          </form>
-        </details>
-      ` : ''}
     </section>
   `;
 }
@@ -3533,12 +3566,9 @@ function renderAccountProfileSetup() {
       <div class="glass-card rounded-3xl p-5 space-y-4">
         <h2 class="font-display text-xl font-black text-white">Vincule seu perfil</h2>
         ${authError ? `<p role="alert" class="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">${escapeHtml(authError)}</p>` : ''}
-        <p class="text-sm text-slate-300">Esta conta (${escapeHtml(authUser?.email || 'conectada')}) terá acesso somente a um perfil. A escolha não poderá ser alterada depois.</p>
+        <p class="text-sm text-slate-300">Esta conta (${escapeHtml(authUser?.email || 'conectada')}) será vinculada ao perfil Raíssa. A conta master Bakkari é reservada e não pode ser reivindicada por uma nova conta.</p>
         <form onsubmit="assignAccountProfile(event)" class="space-y-4">
-          <select id="account-profile-key" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-4 py-3 text-sm text-white">
-            <option value="bakkari">Bakkari</option>
-            <option value="raissa">Raíssa</option>
-          </select>
+          <input type="hidden" id="account-profile-key" value="raissa" />
           <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">Vincular e carregar meus dados</button>
         </form>
       </div>
@@ -3546,11 +3576,153 @@ function renderAccountProfileSetup() {
   `;
 }
 
-function renderConfigView() {
+async function handleProfileAvatarUpload(event) {
+  const input = event.currentTarget;
+  const file = input.files?.[0];
+  if (!file || !authUser || !accountProfileKey) return;
+
+  profileAvatarError = '';
+  profileAvatarCompressing = true;
+  input.disabled = true;
+  const status = document.getElementById('profile-avatar-status');
+  const errorMessage = document.getElementById('profile-avatar-error');
+  const submitButton = document.querySelector('#profile-settings-form button[type="submit"]');
+  if (status) status.textContent = 'Comprimindo foto...';
+  if (errorMessage) {
+    errorMessage.textContent = '';
+    errorMessage.classList.add('hidden');
+  }
+  if (submitButton) submitButton.disabled = true;
+  try {
+    pendingProfileAvatarDataUrl = await compressWorkoutCheckinPhoto(file, 48 * 1024);
+    renderProfileAvatarPreview();
+    if (status) status.textContent = 'Foto pronta. Salve o perfil para aplicar.';
+  } catch (error) {
+    profileAvatarError = error.message || 'Não foi possível processar a foto de perfil.';
+    if (errorMessage) {
+      errorMessage.textContent = profileAvatarError;
+      errorMessage.classList.remove('hidden');
+    }
+  } finally {
+    profileAvatarCompressing = false;
+    if (input.isConnected) input.disabled = false;
+    if (submitButton?.isConnected) submitButton.disabled = false;
+  }
+}
+
+function renderProfileAvatarPreview() {
+  const preview = document.getElementById('profile-avatar-preview');
+  if (!preview) return;
+  const profile = getProfile();
+  const avatarDataUrl = pendingProfileAvatarDataUrl === null
+    ? profile.avatarDataUrl || ''
+    : pendingProfileAvatarDataUrl;
+  preview.innerHTML = avatarDataUrl
+    ? `<img src="${escapeAttr(avatarDataUrl)}" alt="Foto de perfil de ${escapeAttr(profile.name)}" class="h-full w-full object-cover" />`
+    : `<span class="font-display text-3xl font-black text-brand">${escapeHtml((profile.name || '?').trim().charAt(0).toUpperCase())}</span>`;
+  const removeButton = document.getElementById('profile-avatar-remove');
+  if (removeButton) removeButton.classList.toggle('hidden', !avatarDataUrl);
+}
+
+function clearProfileAvatar() {
+  pendingProfileAvatarDataUrl = '';
+  profileAvatarError = '';
+  renderProfileAvatarPreview();
+  const status = document.getElementById('profile-avatar-status');
+  if (status) status.textContent = 'A foto será removida ao salvar.';
+  const errorMessage = document.getElementById('profile-avatar-error');
+  if (errorMessage) {
+    errorMessage.textContent = '';
+    errorMessage.classList.add('hidden');
+  }
+}
+
+async function saveProfileSettings(event) {
+  event.preventDefault();
+  if (!authUser || !accountProfileKey || !appData.profiles[accountProfileKey]) {
+    showToast('Entre na sua conta para editar o perfil.', 'error');
+    return;
+  }
+  if (profileAvatarCompressing) {
+    showToast('Aguarde a compressão da foto terminar.', 'error');
+    return;
+  }
+
+  const profile = appData.profiles[accountProfileKey];
+  const name = document.getElementById('profile-display-name').value.trim();
+  const bio = document.getElementById('profile-bio').value.trim();
+  if (!name || name.length > 40 || bio.length > 240) {
+    showToast('Informe um nome válido e uma descrição de até 240 caracteres.', 'error');
+    return;
+  }
+
+  profile.name = name;
+  profile.bio = bio;
+  if (pendingProfileAvatarDataUrl !== null) {
+    profile.avatarDataUrl = pendingProfileAvatarDataUrl;
+  }
+  await saveData(true);
+  pendingProfileAvatarDataUrl = null;
+  profileAvatarError = '';
+  renderApp();
+  if (hasUnpushedLocalChanges) {
+    showToast('Perfil salvo neste dispositivo, mas não sincronizou com o Firebase.', 'error');
+  } else {
+    showToast('Perfil atualizado.', 'success');
+  }
+}
+
+function renderProfileSettingsView() {
+  const profile = getProfile();
+  const avatarDataUrl = pendingProfileAvatarDataUrl === null
+    ? profile.avatarDataUrl || ''
+    : pendingProfileAvatarDataUrl;
+  const avatarContent = avatarDataUrl
+    ? `<img src="${escapeAttr(avatarDataUrl)}" alt="Foto de perfil de ${escapeAttr(profile.name)}" class="h-full w-full object-cover" />`
+    : `<span class="font-display text-3xl font-black text-brand">${escapeHtml((profile.name || '?').trim().charAt(0).toUpperCase())}</span>`;
+
   return `
     <div class="mb-4">
-      <span class="text-[11px] font-bold uppercase tracking-wider text-brand">GitHub, Nuvem & Dados</span>
-      <h2 class="font-display text-2xl font-black text-white">Configurações</h2>
+      <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Conta ${isMasterAccount() ? 'master' : 'pessoal'}</span>
+      <h2 class="font-display text-2xl font-black text-white">Meu perfil</h2>
+    </div>
+    <form id="profile-settings-form" onsubmit="saveProfileSettings(event)" class="glass-card rounded-3xl p-4 space-y-4 mb-4">
+      <div class="flex items-center gap-4">
+        <div id="profile-avatar-preview" class="h-20 w-20 shrink-0 overflow-hidden rounded-full border border-brand/40 bg-surface-950 flex items-center justify-center">
+          ${avatarContent}
+        </div>
+        <div class="min-w-0 flex-1">
+          <label class="block text-xs font-bold text-slate-300 mb-2">Foto de perfil</label>
+          <input type="file" accept="image/*" capture="user" onchange="handleProfileAvatarUpload(event)" ${profileAvatarCompressing ? 'disabled' : ''} class="block w-full text-[11px] text-slate-300 file:mr-2 file:rounded-full file:border-0 file:bg-brand/15 file:px-3 file:py-2 file:text-[11px] file:font-bold file:text-brand" />
+          <p class="mt-1 text-[10px] text-slate-500">A imagem é comprimida no navegador e salva no perfil, sem Firebase Storage.</p>
+          <p id="profile-avatar-status" class="mt-1 text-[11px] text-amber-300">${profileAvatarCompressing ? 'Comprimindo foto...' : ''}</p>
+          <button id="profile-avatar-remove" type="button" onclick="clearProfileAvatar()" class="mt-1 text-[11px] font-bold text-rose-300 ${avatarDataUrl ? '' : 'hidden'}">Remover foto</button>
+        </div>
+      </div>
+      <p id="profile-avatar-error" role="alert" class="rounded-xl bg-rose-500/10 p-2 text-[11px] text-rose-300 ${profileAvatarError ? '' : 'hidden'}">${escapeHtml(profileAvatarError)}</p>
+      <div>
+        <label for="profile-display-name" class="mb-1 block text-xs font-bold text-slate-300">Nome de exibição</label>
+        <input id="profile-display-name" type="text" required maxlength="40" value="${escapeAttr(profile.name || '')}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none focus:border-brand" />
+        <p class="mt-1 text-[10px] text-slate-500">Este nome aparece no seu perfil e nos novos check-ins.</p>
+      </div>
+      <div>
+        <label for="profile-bio" class="mb-1 block text-xs font-bold text-slate-300">Sobre mim / foco atual</label>
+        <textarea id="profile-bio" maxlength="240" rows="3" placeholder="Ex.: foco em consistência, força e bem-estar" class="w-full resize-y rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none focus:border-brand">${escapeHtml(profile.bio || '')}</textarea>
+      </div>
+      <button type="submit" ${profileAvatarCompressing ? 'disabled' : ''} class="w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950 disabled:opacity-50">Salvar perfil</button>
+    </form>
+  `;
+}
+
+function renderConfigView() {
+  const profileSettings = renderProfileSettingsView();
+  if (!isMasterAccount()) return profileSettings;
+
+  return `
+    ${profileSettings}
+    <div class="mb-4">
+      <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Administração do app</span>
+      <h2 class="font-display text-2xl font-black text-white">Configurações master</h2>
     </div>
 
     <div class="glass-card rounded-3xl p-4 mb-4 border border-brand/25">
@@ -3722,6 +3894,9 @@ Object.assign(window, {
   saveWeeklySchedule,
   saveGeneralSettings,
   saveFirebaseAuthSettings,
+  saveProfileSettings,
+  handleProfileAvatarUpload,
+  clearProfileAvatar,
   assignAccountProfile,
   submitEmailAuth,
   signInWithProvider,

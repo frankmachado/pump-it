@@ -5,9 +5,12 @@
     "users": {
       "$uid": {
         ".read": "auth != null && auth.uid === $uid",
-        ".write": "auth != null && auth.uid === $uid",
+        "appData": {
+          ".write": "auth != null && auth.uid === $uid"
+        },
         "profileKey": {
-          ".validate": "newData.val() === 'bakkari' || newData.val() === 'raissa'"
+          ".write": "auth != null && auth.uid === $uid && ((!data.exists() && newData.val() === 'raissa') || (data.exists() && newData.exists() && newData.val() === data.val()))",
+          ".validate": "newData.val() === data.val() || (!data.exists() && newData.val() === 'raissa')"
         }
       }
     },
@@ -16,7 +19,7 @@
       ".indexOn": ["createdAt"],
       "$postId": {
         ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val()) || (data.child('uid').val() === auth.uid && (newData.val() === null || newData.child('uid').val() === auth.uid)))",
-        ".validate": "newData.hasChildren(['uid', 'profileKey', 'profileName', 'workoutName', 'activityType', 'dateKey', 'durationMin', 'totalWorkingDone', 'totalVolume', 'createdAt']) && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val() && ((newData.child('profileKey').val() === 'bakkari' && newData.child('profileName').val() === 'Bakkari') || (newData.child('profileKey').val() === 'raissa' && newData.child('profileName').val() === 'Raíssa')) && (newData.child('activityType').val() === 'musculacao' || newData.child('activityType').val() === 'corrida' || newData.child('activityType').val() === 'caminhada' || newData.child('activityType').val() === 'ciclismo' || newData.child('activityType').val() === 'natacao' || newData.child('activityType').val() === 'outro')",
+        ".validate": "newData.hasChildren(['uid', 'profileKey', 'profileName', 'workoutName', 'activityType', 'dateKey', 'durationMin', 'totalWorkingDone', 'totalVolume', 'createdAt']) && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val() && (newData.child('activityType').val() === 'musculacao' || newData.child('activityType').val() === 'corrida' || newData.child('activityType').val() === 'caminhada' || newData.child('activityType').val() === 'ciclismo' || newData.child('activityType').val() === 'natacao' || newData.child('activityType').val() === 'outro')",
         "profileName": {
           ".validate": "newData.isString() && newData.val().length <= 40"
         },

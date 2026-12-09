@@ -27,6 +27,8 @@ export const DEFAULT_DATA = {
   profiles: {
     bakkari: {
       name: 'Bakkari',
+      avatarDataUrl: '',
+      bio: '',
       weeklySchedule: null,
       checkins: [],
       refs: {},
@@ -41,6 +43,8 @@ export const DEFAULT_DATA = {
     },
     raissa: {
       name: 'Raíssa',
+      avatarDataUrl: '',
+      bio: '',
       weeklySchedule: null,
       checkins: [],
       refs: {},
