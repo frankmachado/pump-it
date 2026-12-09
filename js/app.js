@@ -2048,7 +2048,10 @@ function saveSplitForm(event, splitId) {
   const name = document.getElementById('split-form-name').value.trim();
   const owner = document.getElementById('split-form-owner')?.value || 'shared';
   const focusGroups = [...document.querySelectorAll('input[name="split-focus-group"]:checked')].map(input => input.value);
-  if (!name) return;
+  if (!name) {
+    showToast('Informe um nome para a ficha.', 'error');
+    return;
+  }
 
   if (splitId) {
     const split = appData.sharedSplits.find(s => s.id === splitId);
@@ -2069,25 +2072,103 @@ function saveSplitForm(event, splitId) {
 }
 
 function deleteSplit(splitId) {
-  appData.sharedSplits = appData.sharedSplits.filter(s => s.id !== splitId);
-  const profile = getProfile();
-  if (Array.isArray(profile.weeklySchedule)) {
-    profile.weeklySchedule = profile.weeklySchedule.map(entry =>
-      entry.splitId === splitId ? { ...entry, splitId: '' } : entry
-    );
-  }
+  const split = appData.sharedSplits.find(item => item.id === splitId);
+  if (!split) return;
+
+  appData.sharedSplits = appData.sharedSplits.filter(item => item.id !== splitId);
+  Object.values(appData.profiles).forEach(profile => {
+    if (Array.isArray(profile.weeklySchedule)) {
+      profile.weeklySchedule = profile.weeklySchedule.map(entry =>
+        entry.splitId === splitId ? { ...entry, splitId: '' } : entry
+      );
+    }
+  });
   if (appConfig.selectedSplitId === splitId) {
     const nextVisible = getVisibleSplits();
     appConfig.selectedSplitId = nextVisible[0]?.id || '';
   }
   saveData(true);
+  closeModal();
   renderApp();
-  showToast('Ficha removida.', 'info');
+  showToast(`Ficha "${split.name}" excluída.`, 'success');
+}
+
+function confirmClearBakkariWorkoutSheets() {
+  if (!authUser || accountProfileKey !== 'bakkari' || appConfig.activeProfile !== 'bakkari') {
+    showToast('Entre na conta de Bakkari para limpar as fichas desse perfil.', 'error');
+    return;
+  }
+
+  openModal(`
+    <div class="mb-4">
+      <h3 class="font-display text-lg font-black text-white">Limpar fichas de Bakkari?</h3>
+      <p class="mt-2 text-sm text-slate-300">Remove as fichas compartilhadas e individuais desta conta e reinicia a agenda semanal de Bakkari. Não altera fichas ou dados da conta de Raíssa, nem histórico, check-ins ou dieta.</p>
+    </div>
+    <div class="space-y-2">
+      <button type="button" onclick="clearBakkariWorkoutSheets()" class="w-full rounded-full bg-rose-500 py-3 text-xs font-extrabold text-white">Confirmar limpeza</button>
+      <button type="button" onclick="closeModal()" class="w-full rounded-full bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
+    </div>
+  `);
+}
+
+async function clearBakkariWorkoutSheets() {
+  if (!authUser || accountProfileKey !== 'bakkari' || appConfig.activeProfile !== 'bakkari') {
+    showToast('A limpeza só pode ser feita na conta autenticada de Bakkari.', 'error');
+    closeModal();
+    return;
+  }
+
+  const bakkariSplitIds = new Set(
+    appData.sharedSplits
+      .filter(split => !split.owner || split.owner === 'shared' || split.owner === 'bakkari')
+      .map(split => split.id)
+  );
+  const profile = appData.profiles.bakkari;
+  const hasChanges = bakkariSplitIds.size > 0 || profile.weeklySchedule !== null;
+  if (!hasChanges) {
+    closeModal();
+    showToast('Bakkari já não tem fichas ou agenda semanal cadastradas.', 'info');
+    return;
+  }
+
+  appData.sharedSplits = appData.sharedSplits.filter(split => !bakkariSplitIds.has(split.id));
+  profile.weeklySchedule = null;
+  if (bakkariSplitIds.has(appConfig.selectedSplitId)) {
+    appConfig.selectedSplitId = getVisibleSplits()[0]?.id || '';
+    appConfig.activeExerciseIndex = 0;
+  }
+  await saveData(true);
+  closeModal();
+  renderApp();
+  if (hasUnpushedLocalChanges) {
+    showToast('Fichas removidas neste dispositivo, mas a limpeza não sincronizou. Verifique a conexão e tente sincronizar novamente.', 'error');
+    return;
+  }
+  showToast('Fichas de Bakkari removidas e agenda reiniciada. Dados de Raíssa foram preservados.', 'success');
+}
+
+function confirmDeleteSplit(splitId) {
+  const split = appData.sharedSplits.find(item => item.id === splitId);
+  if (!split) return;
+  openModal(`
+    <div class="mb-4">
+      <h3 class="font-display text-lg font-black text-white">Excluir ficha?</h3>
+      <p class="mt-2 text-sm text-slate-300">A ficha “${escapeHtml(split.name)}” e seus exercícios serão removidos. Dias da agenda que usam esta ficha ficarão sem atribuição.</p>
+    </div>
+    <div class="space-y-2">
+      <button type="button" onclick="deleteSplit('${escapeAttr(splitId)}')" class="w-full rounded-full bg-rose-500 py-3 text-xs font-extrabold text-white">Excluir ficha</button>
+      <button type="button" onclick="closeModal()" class="w-full rounded-full bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
+    </div>
+  `);
 }
 
 function openExerciseFormModal(splitId, exId = null) {
   const split = appData.sharedSplits.find(s => s.id === splitId);
-  if (!split) return;
+  if (!split) {
+    showToast('Não encontrei a ficha selecionada.', 'error');
+    return;
+  }
+  if (!Array.isArray(split.exercises)) split.exercises = [];
   const ex = exId ? split.exercises.find(e => e.id === exId) : null;
 
   openModal(`
@@ -2141,10 +2222,14 @@ function openExerciseFormModal(splitId, exId = null) {
 function saveExerciseForm(event, splitId, exId) {
   event.preventDefault();
   const split = appData.sharedSplits.find(s => s.id === splitId);
-  if (!split) return;
+  if (!split) {
+    showToast('Não encontrei a ficha selecionada para salvar o exercício.', 'error');
+    return;
+  }
+  if (!Array.isArray(split.exercises)) split.exercises = [];
 
   const payload = {
-    id: exId || ('ex_' + Date.now()),
+    id: exId || `ex_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     name: document.getElementById('ex-form-name').value.trim(),
     warmupSets: Math.max(0, parseInt(document.getElementById('ex-form-warmup').value, 10) || 0),
     workingSets: Math.max(1, parseInt(document.getElementById('ex-form-working').value, 10) || 3),
@@ -2153,6 +2238,10 @@ function saveExerciseForm(event, splitId, exId) {
     videoUrl: document.getElementById('ex-form-video').value.trim(),
     notes: document.getElementById('ex-form-notes').value.trim()
   };
+  if (!payload.name) {
+    showToast('Informe o nome do exercício.', 'error');
+    return;
+  }
 
   if (exId) {
     const idx = split.exercises.findIndex(e => e.id === exId);
@@ -2304,6 +2393,9 @@ function renderWeeklyScheduleCard(profile, visibleSplits) {
 function renderFichasView() {
   const profile = getProfile();
   const visibleSplits = getVisibleSplits();
+  visibleSplits.forEach(split => {
+    if (!Array.isArray(split.exercises)) split.exercises = [];
+  });
   return `
     <div class="flex items-center justify-between gap-2 mb-4">
       <div>
@@ -2314,6 +2406,12 @@ function renderFichasView() {
         + Nova Ficha
       </button>
     </div>
+
+    ${accountProfileKey === 'bakkari' && authUser ? `
+      <button onclick="confirmClearBakkariWorkoutSheets()" class="mb-4 rounded-full border border-rose-400/30 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-300">
+        Limpar fichas de Bakkari para testar
+      </button>
+    ` : ''}
 
     ${renderWeeklyScheduleCard(profile, visibleSplits)}
 
@@ -2347,7 +2445,7 @@ function renderFichasView() {
                 <div class="flex items-center gap-1.5">
                   <button onclick="openExerciseFormModal('${split.id}')" class="px-3 py-1.5 rounded-full bg-brand/15 text-brand text-xs font-extrabold">+ Exercício</button>
                   <button onclick="openSplitFormModal('${split.id}')" class="p-2 rounded-full bg-surface-850 text-slate-300 text-xs">✎</button>
-                  <button onclick="deleteSplit('${split.id}')" class="p-2 rounded-full bg-surface-850 text-rose-400 text-xs">✕</button>
+                  <button onclick="confirmDeleteSplit('${escapeAttr(split.id)}')" aria-label="Excluir ficha ${escapeAttr(split.name)}" class="rounded-full bg-rose-500/10 px-3 py-1.5 text-rose-300 text-[11px] font-bold">Excluir</button>
                 </div>
               </div>
 
@@ -2480,13 +2578,15 @@ async function generateAiPlanFromGoal(event) {
   const objective = document.getElementById('ai-goal-objective').value.trim();
   const stats = document.getElementById('ai-goal-stats').value.trim();
   const prefs = document.getElementById('ai-goal-prefs').value.trim();
+  const availableFoods = document.getElementById('ai-goal-pantry').value.trim();
+  const trainingSetup = document.getElementById('ai-goal-training-setup').value.trim();
   const includeWorkout = document.getElementById('ai-goal-include-workout').checked;
 
   aiLoading = true;
   renderApp();
 
   try {
-    const prompt = `Crie um plano personalizado para ${profile.name}. Objetivo: ${objective}. Dados: ${stats || 'Não informado'}. Preferências: ${prefs || 'Sem restrições'}. ${includeWorkout ? 'Inclua uma sugestão de ficha de treino objetiva.' : 'Deixe suggestedWorkout.exercises vazio.'}`;
+    const prompt = `Crie um plano de alimentação e treino personalizado para ${profile.name}. Objetivo: ${objective}. Dados e nível de atividade: ${stats || 'Não informado'}. Preferências, restrições ou alimentos que gosta: ${prefs || 'Não informado'}. Alimentos disponíveis em casa: ${availableFoods || 'não informados'}. Experiência e equipamentos de treino disponíveis: ${trainingSetup || 'não informados'}. As refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes. ${includeWorkout ? `Crie EXATAMENTE 5 fichas diferentes para a semana, cada uma com foco em grupos musculares complementares e diferentes das fichas adjacentes; deixe 2 dias livres. Considere objetivo, experiência, equipamentos disponíveis e demais dados informados. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.` : 'Retorne suggestedWorkouts como array vazio.'} Não invente dados pessoais que não foram fornecidos.`;
     const payload = {
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
@@ -2503,34 +2603,62 @@ async function generateAiPlanFromGoal(event) {
               type: 'ARRAY',
               items: {
                 type: 'OBJECT',
-                properties: { title: { type: 'STRING' }, foods: { type: 'STRING' }, calories: { type: 'NUMBER' }, protein: { type: 'NUMBER' } },
-                required: ['title', 'foods', 'calories', 'protein']
+                properties: {
+                  title: { type: 'STRING' },
+                  foods: { type: 'STRING' },
+                  calories: { type: 'NUMBER' },
+                  protein: { type: 'NUMBER' },
+                  alternatives: { type: 'ARRAY', items: { type: 'STRING' } }
+                },
+                required: ['title', 'foods', 'calories', 'protein', 'alternatives']
               }
             },
             strategyTip: { type: 'STRING' },
-            suggestedWorkout: {
-              type: 'OBJECT',
-              properties: {
-                splitName: { type: 'STRING' },
-                exercises: {
-                  type: 'ARRAY',
-                  items: {
-                    type: 'OBJECT',
-                    properties: { name: { type: 'STRING' }, warmupSets: { type: 'NUMBER' }, workingSets: { type: 'NUMBER' }, repsRange: { type: 'STRING' } },
-                    required: ['name', 'warmupSets', 'workingSets', 'repsRange']
+            suggestedWorkouts: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: {
+                  splitName: { type: 'STRING' },
+                  focusGroups: { type: 'ARRAY', items: { type: 'STRING' } },
+                  exercises: {
+                    type: 'ARRAY',
+                    items: {
+                      type: 'OBJECT',
+                      properties: { name: { type: 'STRING' }, warmupSets: { type: 'NUMBER' }, workingSets: { type: 'NUMBER' }, repsRange: { type: 'STRING' } },
+                      required: ['name', 'warmupSets', 'workingSets', 'repsRange']
+                    }
                   }
-                }
+                },
+                required: ['splitName', 'focusGroups', 'exercises']
               },
-              required: ['splitName', 'exercises']
             }
           },
-          required: ['dailyTargets', 'mealsPlan', 'strategyTip', 'suggestedWorkout']
+          required: ['dailyTargets', 'mealsPlan', 'strategyTip', 'suggestedWorkouts']
         }
       }
     };
 
     const result = await callGeminiApi(appConfig.geminiApiKey, payload);
     const plan = parseAiJson(result?.candidates?.[0]?.content?.parts?.[0]?.text);
+    const hasMealAlternatives = Array.isArray(plan.mealsPlan) && plan.mealsPlan.length > 0 &&
+      plan.mealsPlan.every(meal => Array.isArray(meal.alternatives) && meal.alternatives.length >= 2);
+    const hasFiveDistinctWorkouts = !includeWorkout || (
+      Array.isArray(plan.suggestedWorkouts) &&
+      plan.suggestedWorkouts.length === 5 &&
+      new Set(plan.suggestedWorkouts.map(workout => workout.splitName.trim().toLowerCase())).size === 5 &&
+      plan.suggestedWorkouts.every(workout =>
+        Array.isArray(workout.exercises) &&
+        workout.exercises.length > 0 &&
+        Array.isArray(workout.focusGroups) &&
+        workout.focusGroups.length > 0 &&
+        workout.focusGroups.every(group => MUSCLE_FOCUS_OPTIONS.some(option => option.id === group))
+      )
+    );
+    if (!hasMealAlternatives || !hasFiveDistinctWorkouts) {
+      throw new Error('O plano gerado não trouxe alternativas de refeições ou cinco fichas distintas.');
+    }
+    if (!includeWorkout) plan.suggestedWorkouts = [];
     nut.goal = {
       objective,
       calories: Math.round(plan.dailyTargets.calories || 2200),
@@ -2542,11 +2670,12 @@ async function generateAiPlanFromGoal(event) {
     saveData(true);
     showToast('Plano personalizado gerado!', 'success');
   } catch (err) {
-    const fallbackPlan = buildLocalFallbackPlan(profile.name, objective, stats, prefs, includeWorkout);
+    console.error('Falha ao gerar plano personalizado:', err);
+    const fallbackPlan = buildLocalFallbackPlan(profile.name, objective, stats, prefs, includeWorkout, availableFoods, trainingSetup);
     nut.goal = { objective, ...fallbackPlan.dailyTargets };
     nut.dietPlan = fallbackPlan;
     saveData(true);
-    showToast('Plano personalizado calculado!', 'success');
+    showToast('IA indisponível: exibindo plano local com alternativas.', 'info');
   } finally {
     aiLoading = false;
     renderApp();
@@ -2555,15 +2684,20 @@ async function generateAiPlanFromGoal(event) {
 
 function applyAiWorkoutToFichas() {
   const profile = getProfile();
-  const sw = profile.nutrition.dietPlan?.suggestedWorkout;
-  if (!sw || !Array.isArray(sw.exercises) || sw.exercises.length === 0) return;
+  const workouts = profile.nutrition.dietPlan?.suggestedWorkouts;
+  if (!Array.isArray(workouts) || workouts.length !== 5) {
+    showToast('Gere novamente o plano para criar cinco fichas semanais.', 'error');
+    return;
+  }
 
-  const newSplit = {
-    id: 'split_ai_' + Date.now(),
-    name: sw.splitName || `Treino IA (${profile.name})`,
+  const createdAt = Date.now();
+  const newSplits = workouts.map((workout, splitIndex) => ({
+    id: `split_ai_${createdAt}_${splitIndex}`,
+    name: workout.splitName || `Treino ${String.fromCharCode(65 + splitIndex)} (${profile.name})`,
     owner: appConfig.activeProfile,
-    exercises: sw.exercises.map((ex, idx) => ({
-      id: `ex_ai_${Date.now()}_${idx}`,
+    focusGroups: workout.focusGroups.filter(group => MUSCLE_FOCUS_OPTIONS.some(option => option.id === group)),
+    exercises: workout.exercises.map((ex, exerciseIndex) => ({
+      id: `ex_ai_${createdAt}_${splitIndex}_${exerciseIndex}`,
       name: ex.name,
       warmupSets: Math.max(0, Math.round(ex.warmupSets || 0)),
       workingSets: Math.max(1, Math.round(ex.workingSets || 3)),
@@ -2572,14 +2706,17 @@ function applyAiWorkoutToFichas() {
       videoUrl: '',
       notes: ''
     }))
-  };
-
-  appData.sharedSplits.push(newSplit);
-  appConfig.selectedSplitId = newSplit.id;
+  }));
+  appData.sharedSplits.push(...newSplits);
+  profile.weeklySchedule = WEEKLY_PLAN_DAYS.map(({ day }, index) => ({
+    day,
+    splitId: index < newSplits.length ? newSplits[index].id : 'free'
+  }));
+  appConfig.selectedSplitId = newSplits[0].id;
   appConfig.activeExerciseIndex = 0;
   saveData(true);
-  setTab('treinar');
-  showToast(`Ficha "${newSplit.name}" salva para ${profile.name}!`, 'success');
+  setTab('fichas');
+  showToast(`Cinco fichas criadas para ${profile.name}; sábado e domingo livres.`, 'success');
 }
 
 async function sendCoachChatMessage(event) {
@@ -2632,6 +2769,8 @@ function clearCoachChat() {
 function renderDietaView() {
   const profile = getProfile();
   const nut = profile.nutrition;
+  const plan = nut.dietPlan;
+  const suggestedWorkouts = Array.isArray(plan?.suggestedWorkouts) ? plan.suggestedWorkouts : [];
   const subTab = appConfig.dietaSubTab || 'plano';
   const today = new Date().toISOString().slice(0, 10);
   const todayMeals = nut.meals.filter(m => m.date === today);
@@ -2745,13 +2884,24 @@ function renderDietaView() {
         </div>
 
         <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1">Experiência e equipamentos de treino</label>
+          <input type="text" id="ai-goal-training-setup" placeholder="Ex: iniciante, halteres e elásticos em casa" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+        </div>
+
+        <div>
           <label class="block text-xs font-bold text-slate-300 mb-1">Preferências ou Alimentos que Gosta</label>
           <input type="text" id="ai-goal-prefs" placeholder="Ex: 4 refeições/dia, frango, ovos, arroz, aveia" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
         </div>
 
+        <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1">O que tem em casa</label>
+          <input type="text" id="ai-goal-pantry" placeholder="Ex: arroz, feijão, ovos, frango, batata" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+          <p class="mt-1 text-[10px] text-slate-500">A IA usa esses alimentos nas refeições e sugere substituições práticas.</p>
+        </div>
+
         <label class="flex items-center gap-2 text-xs text-slate-300 pt-1 cursor-pointer">
           <input type="checkbox" id="ai-goal-include-workout" checked class="accent-emerald-400 w-4 h-4 rounded" />
-          <span>Sugerir também uma ficha individual para ${profile.name}</span>
+          <span>Sugerir cinco fichas diferentes e dois dias livres para ${profile.name}</span>
         </label>
 
         <button type="submit" ${aiLoading ? 'disabled' : ''} class="w-full py-3.5 rounded-full bg-brand hover:bg-brand-hover text-slate-950 font-display font-black text-xs shadow-lg shadow-emerald-500/20 disabled:opacity-50">
@@ -2775,24 +2925,40 @@ function renderDietaView() {
                   <span class="text-[11px] font-bold text-brand">${Math.round(mp.calories)} kcal • ${Math.round(mp.protein)}g prot</span>
                 </div>
                 <p class="text-[11px] text-slate-400">${escapeHtml(mp.foods)}</p>
+                ${Array.isArray(mp.alternatives) && mp.alternatives.length ? `
+                  <div class="mt-2 border-t border-white/10 pt-2">
+                    <p class="text-[10px] font-bold uppercase tracking-wider text-brand">Alternativas</p>
+                    <ul class="mt-1 space-y-1">
+                      ${mp.alternatives.map(option => `<li class="text-[11px] text-slate-400">• ${escapeHtml(option)}</li>`).join('')}
+                    </ul>
+                  </div>
+                ` : ''}
               </div>
             `).join('')}
           </div>
 
-          ${plan.suggestedWorkout && plan.suggestedWorkout.exercises && plan.suggestedWorkout.exercises.length > 0 ? `
+          ${suggestedWorkouts.length === 5 ? `
             <div class="pt-2 border-t subtle-border">
-              <div class="flex items-center justify-between mb-2">
-                <span class="text-xs font-extrabold text-white">Treino (${profile.name}): ${escapeHtml(plan.suggestedWorkout.splitName)}</span>
-                <button onclick="applyAiWorkoutToFichas()" class="px-3 py-1.5 rounded-full bg-brand text-slate-950 font-extrabold text-[11px]">
-                  + Salvar para ${profile.name}
+              <div class="mb-2 flex items-center justify-between gap-2">
+                <span class="text-xs font-extrabold text-white">Divisão semanal • 5 fichas + 2 dias livres</span>
+                <button onclick="applyAiWorkoutToFichas()" class="rounded-full bg-brand px-3 py-1.5 text-[11px] font-extrabold text-slate-950">
+                  Salvar agenda
                 </button>
               </div>
-              <div class="space-y-1">
-                ${plan.suggestedWorkout.exercises.map(ex => `
-                  <p class="text-[11px] text-slate-400">• <strong class="text-slate-200">${escapeHtml(ex.name)}</strong> (${ex.workingSets} séries • ${escapeHtml(ex.repsRange)})</p>
+              <div class="space-y-2">
+                ${suggestedWorkouts.map((workout, index) => `
+                  <div class="rounded-2xl bg-surface-950/70 p-3">
+                    <p class="text-xs font-bold text-white">Dia ${index + 1} • ${escapeHtml(workout.splitName)}</p>
+                    <p class="mt-0.5 text-[10px] text-brand">${escapeHtml(workout.focusGroups.map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group).join(' • '))}</p>
+                    <div class="mt-1 space-y-0.5">
+                      ${workout.exercises.map(ex => `<p class="text-[11px] text-slate-400">• ${escapeHtml(ex.name)} (${Number(ex.workingSets) || 0} séries • ${escapeHtml(ex.repsRange)})</p>`).join('')}
+                    </div>
+                  </div>
                 `).join('')}
               </div>
             </div>
+          ` : plan.suggestedWorkout?.exercises?.length ? `
+            <p class="rounded-2xl bg-amber-500/10 p-3 text-[11px] text-amber-200">Este plano antigo contém apenas uma ficha. Gere novamente para montar cinco fichas complementares e dois dias livres.</p>
           ` : ''}
         </div>
       ` : ''}
@@ -3307,6 +3473,9 @@ Object.assign(window, {
   openSplitFormModal,
   saveSplitForm,
   deleteSplit,
+  confirmDeleteSplit,
+  confirmClearBakkariWorkoutSheets,
+  clearBakkariWorkoutSheets,
   openExerciseFormModal,
   saveExerciseForm,
   deleteExercise,

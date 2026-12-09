@@ -280,7 +280,7 @@ export function parseAiJson(rawText) {
   return JSON.parse(cleaned);
 }
 
-export function buildLocalFallbackPlan(profileName, objective, stats, prefs, includeWorkout) {
+export function buildLocalFallbackPlan(profileName, objective, stats, prefs, includeWorkout, availableFoods = '', trainingSetup = '') {
   const weightMatch = (stats || '').match(/(\d{2,3})\s*kg/i);
   const bodyWeight = weightMatch ? parseInt(weightMatch[1], 10) : (profileName === 'Bakkari' ? 78 : 60);
   const isCut = objective.toLowerCase().includes('definição') || objective.toLowerCase().includes('emagrecimento');
@@ -290,6 +290,9 @@ export function buildLocalFallbackPlan(profileName, objective, stats, prefs, inc
   const protein = Math.round(bodyWeight * 2.0);
   const fat = Math.round(bodyWeight * 0.85);
   const carbs = Math.max(80, Math.round((calories - (protein * 4 + fat * 9)) / 4));
+  const pantryAlternative = availableFoods
+    ? `Adapte usando o que informou ter em casa (${availableFoods}), mantendo uma fonte de proteína e um acompanhamento.`
+    : 'Substitua por alimentos equivalentes que já tiver em casa, mantendo proteína e acompanhamento.';
 
   return {
     dailyTargets: { calories, protein, carbs, fat },
@@ -298,38 +301,96 @@ export function buildLocalFallbackPlan(profileName, objective, stats, prefs, inc
         title: 'Café da Manhã Proteico',
         foods: `3 ovos mexidos + 2 fatias de pão integral + 1 banana (${prefs || 'rotina padrão'})`,
         calories: Math.round(calories * 0.24),
-        protein: Math.round(protein * 0.24)
+        protein: Math.round(protein * 0.24),
+        alternatives: [
+          'Iogurte natural com aveia e uma fruta disponível.',
+          pantryAlternative
+        ]
       },
       {
         title: 'Almoço (Refeição Principal)',
         foods: '150g peito de frango grelhado + arroz branco/integral + feijão + salada verde com 1 col. azeite',
         calories: Math.round(calories * 0.34),
-        protein: Math.round(protein * 0.34)
+        protein: Math.round(protein * 0.34),
+        alternatives: [
+          'Troque o frango por ovos, atum ou carne magra; mantenha arroz, feijão ou uma opção equivalente.',
+          pantryAlternative
+        ]
       },
       {
         title: 'Lanche da Tarde / Pré-Treino',
         foods: '1 scoop de whey protein + 40g aveia + 1 fruta ou iogurte natural',
         calories: Math.round(calories * 0.16),
-        protein: Math.round(protein * 0.18)
+        protein: Math.round(protein * 0.18),
+        alternatives: [
+          'Iogurte ou leite com fruta e aveia.',
+          pantryAlternative
+        ]
       },
       {
         title: 'Jantar / Pós-Treino',
         foods: '150g patinho moído ou tilápia + batata inglesa/mandioca + legumes cozidos',
         calories: Math.round(calories * 0.26),
-        protein: Math.round(protein * 0.24)
+        protein: Math.round(protein * 0.24),
+        alternatives: [
+          'Frango, ovos ou atum com arroz, batata ou mandioca.',
+          pantryAlternative
+        ]
       }
     ],
-    strategyTip: `Meta calculada para ${bodyWeight}kg (${objective}): mantenha ~${protein}g de proteína divididas em 4 refeições e hidratação de ${Math.round(bodyWeight * 35)}ml/dia.`,
-    suggestedWorkout: includeWorkout ? {
-      splitName: isCut ? 'Full Body / Metabólico' : 'Treino A • Base',
-      exercises: [
-        { name: 'Agachamento livre ou hack', warmupSets: 1, workingSets: 3, repsRange: '8-10 repetições' },
-        { name: 'Supino inclinado, halter ou máquina', warmupSets: 1, workingSets: 3, repsRange: '8-10 repetições' },
-        { name: 'Puxada frontal, polia', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
-        { name: 'Desenvolvimento, halter ou máquina', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' },
-        { name: 'Mesa flexora ou RDL', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' }
-      ]
-    } : { splitName: '', exercises: [] }
+    strategyTip: `Meta estimada para ${bodyWeight}kg (${objective}): cerca de ${protein}g de proteína em 4 refeições. ${availableFoods ? `Adapte as opções aos alimentos informados: ${availableFoods}.` : ''} ${trainingSetup ? `Considere a experiência/equipamentos informados: ${trainingSetup}.` : ''} Ajuste porções conforme sua rotina e orientação profissional.`,
+    suggestedWorkouts: includeWorkout ? [
+      {
+        splitName: 'Treino A • Peito e tríceps',
+        focusGroups: ['peito', 'triceps'],
+        exercises: [
+          { name: 'Supino reto (barra, halteres ou máquina)', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
+          { name: 'Supino inclinado', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' },
+          { name: 'Crucifixo ou peck deck', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' },
+          { name: 'Tríceps na polia', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' }
+        ]
+      },
+      {
+        splitName: 'Treino B • Costas e bíceps',
+        focusGroups: ['costas', 'biceps'],
+        exercises: [
+          { name: 'Puxada frontal', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
+          { name: 'Remada baixa', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' },
+          { name: 'Remada unilateral', warmupSets: 0, workingSets: 3, repsRange: '10-12 repetições' },
+          { name: 'Rosca direta', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' }
+        ]
+      },
+      {
+        splitName: 'Treino C • Quadríceps e glúteos',
+        focusGroups: ['quadriceps', 'gluteos'],
+        exercises: [
+          { name: 'Agachamento ou leg press', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
+          { name: 'Cadeira extensora', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' },
+          { name: 'Elevação pélvica', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' },
+          { name: 'Afundo ou passada', warmupSets: 0, workingSets: 2, repsRange: '8-12 por perna' }
+        ]
+      },
+      {
+        splitName: 'Treino D • Ombros e abdômen',
+        focusGroups: ['ombros', 'abdomen'],
+        exercises: [
+          { name: 'Desenvolvimento com halteres ou máquina', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
+          { name: 'Elevação lateral', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' },
+          { name: 'Face pull', warmupSets: 0, workingSets: 3, repsRange: '12-15 repetições' },
+          { name: 'Prancha', warmupSets: 0, workingSets: 3, repsRange: '30-60 segundos' }
+        ]
+      },
+      {
+        splitName: 'Treino E • Posterior e panturrilhas',
+        focusGroups: ['posterior', 'panturrilhas'],
+        exercises: [
+          { name: 'Levantamento romeno com halteres', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
+          { name: 'Mesa flexora', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' },
+          { name: 'Flexora sentada', warmupSets: 0, workingSets: 2, repsRange: '10-15 repetições' },
+          { name: 'Panturrilha em pé ou sentada', warmupSets: 0, workingSets: 4, repsRange: '10-15 repetições' }
+        ]
+      }
+    ] : []
   };
 }
 
@@ -352,7 +413,7 @@ export function buildLocalCoachReply(userMsg, profile, nut, visibleSplits) {
 
   if (q.includes('treino') || q.includes('montar') || q.includes('ficha') || q.includes('divisão') || q.includes('divisao')) {
     const current = visibleSplits.length > 0 ? visibleSplits.map(s => s.name).join(', ') : 'nenhuma ficha ainda';
-    return `Fichas atuais de ${profile.name}: ${current}.\n\nPara montar sua primeira divisão agora mesmo:\n• Vá na sub-aba "✨ Gerar Plano" aqui em Dieta IA, marque a caixa de sugestão de ficha e clique em Gerar Plano.\n• Ou clique em "+ Ficha" na aba Treinar/Fichas para montar dia a dia conforme vocês forem treinando.`;
+    return `Fichas atuais de ${profile.name}: ${current}.\n\nPara gerar uma divisão semanal personalizada com cinco fichas diferentes e dois dias livres, vá em Dieta IA → Gerar Plano, informe objetivo, dados, preferências e alimentos que tem em casa. Depois, use "Salvar agenda" para criar e agendar as cinco fichas. Você também pode montar ou editar cada ficha manualmente na aba Fichas.`;
   }
 
   return `Meta atual de ${profile.name} (${nut.goal.objective}): ${kcal} kcal | ${prot}g Proteína | ${nut.goal.carbs}g Carbo | ${nut.goal.fat}g Gordura.\n\nPode me perguntar sobre montagem de treinos, progressão de carga ou substituições de refeições!`;
