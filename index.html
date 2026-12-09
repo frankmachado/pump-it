@@ -70,7 +70,7 @@
       </div>
 
       <!-- Profile Switcher -->
-      <div class="flex items-center bg-surface-900/90 p-1 rounded-full border subtle-border">
+      <div id="profile-switcher" class="hidden flex items-center bg-surface-900/90 p-1 rounded-full border subtle-border">
         <button id="btn-profile-bakkari" onclick="switchProfile('bakkari')" class="px-4 py-1.5 rounded-full text-xs font-bold transition-all min-h-[34px] flex items-center gap-1.5">
           Bakkari
         </button>
@@ -120,7 +120,7 @@
   </div>
 
   <!-- ==================== FIXED BOTTOM NAVIGATION ==================== -->
-  <nav class="fixed bottom-0 left-0 right-0 z-30 bg-surface-950/90 backdrop-blur-xl border-t subtle-border px-2 py-2">
+  <nav id="app-nav" class="hidden fixed bottom-0 left-0 right-0 z-30 bg-surface-950/90 backdrop-blur-xl border-t subtle-border px-2 py-2">
     <div class="max-w-lg mx-auto grid grid-cols-5 gap-1">
       <button onclick="setTab('treinar')" id="nav-treinar" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-2xl min-h-[52px] transition-all">
         <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>

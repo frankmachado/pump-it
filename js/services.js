@@ -1,4 +1,60 @@
 import { STORAGE_KEY, CONFIG_KEY, DEFAULT_CONFIG, DEFAULT_DATA } from './data.js';
+import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import {
+  GoogleAuthProvider,
+  OAuthProvider,
+  createUserWithEmailAndPassword,
+  getAuth,
+  onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
+  signInWithRedirect,
+  signOut
+} from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
+
+function getFirebaseAuth(config) {
+  const { firebaseApiKey, firebaseAuthDomain, firebaseProjectId, firebaseAppId } = config;
+  if (!firebaseApiKey || !firebaseAuthDomain || !firebaseProjectId || !firebaseAppId) {
+    throw new Error('Preencha as configurações do Firebase Authentication.');
+  }
+  const app = initializeApp({
+    apiKey: firebaseApiKey,
+    authDomain: firebaseAuthDomain,
+    projectId: firebaseProjectId,
+    appId: firebaseAppId,
+    databaseURL: config.firebaseUrl || undefined
+  }, `pump-it-${firebaseProjectId}-${firebaseApiKey.slice(0, 8)}`);
+  return getAuth(app);
+}
+
+export function watchFirebaseAuth(config, onChange, onError) {
+  return onAuthStateChanged(getFirebaseAuth(config), onChange, onError);
+}
+
+export function authenticateWithEmail(config, email, password, createAccount = false) {
+  const auth = getFirebaseAuth(config);
+  return createAccount
+    ? createUserWithEmailAndPassword(auth, email, password)
+    : signInWithEmailAndPassword(auth, email, password);
+}
+
+export function authenticateWithProvider(config, providerName) {
+  const auth = getFirebaseAuth(config);
+  const provider = providerName === 'apple' ? new OAuthProvider('apple.com') : new GoogleAuthProvider();
+  if (providerName === 'apple') {
+    provider.addScope('email');
+    provider.addScope('name');
+  }
+  return signInWithRedirect(auth, provider);
+}
+
+export function requestPasswordReset(config, email) {
+  return sendPasswordResetEmail(getFirebaseAuth(config), email);
+}
+
+export function signOutFirebase(config) {
+  return signOut(getFirebaseAuth(config));
+}
 
 export function loadPersistedState() {
   let config = { ...DEFAULT_CONFIG };
@@ -52,22 +108,50 @@ export function getCleanFirebaseUrl(firebaseUrl) {
   return url;
 }
 
-export async function syncPushFirebase(data, firebaseUrl) {
-  const url = getCleanFirebaseUrl(firebaseUrl);
-  if (!url) return false;
-  const res = await fetch(url, {
+function getFirebaseUserUrl(firebaseUrl, uid, path, token) {
+  const root = (firebaseUrl || '').trim().replace(/\/+$/, '').replace(/\/pump_it_shared\.json$/i, '').replace(/\.json$/i, '');
+  if (!root || !uid || !token) throw new Error('Firebase, usuário ou token ausente.');
+  return `${root}/users/${encodeURIComponent(uid)}/${path}.json?auth=${encodeURIComponent(token)}`;
+}
+
+async function firebaseUserRequest(firebaseUrl, user, path, options = {}) {
+  const token = await user.getIdToken();
+  const res = await fetch(getFirebaseUserUrl(firebaseUrl, user.uid, path, token), options);
+  if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function syncPushFirebase(data, firebaseUrl, user) {
+  await firebaseUserRequest(firebaseUrl, user, 'appData', {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(data)
   });
-  if (!res.ok) throw new Error('HTTP ' + res.status);
   return true;
 }
 
-export async function syncPullFirebase(firebaseUrl) {
+export function syncPullFirebase(firebaseUrl, user) {
+  return firebaseUserRequest(firebaseUrl, user, 'appData');
+}
+
+export function loadAccountProfile(firebaseUrl, user) {
+  return firebaseUserRequest(firebaseUrl, user, 'profileKey');
+}
+
+export async function saveAccountProfile(firebaseUrl, user, profileKey) {
+  await firebaseUserRequest(firebaseUrl, user, 'profileKey', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(profileKey)
+  });
+}
+
+export async function syncPullLegacyFirebase(firebaseUrl, user) {
   const url = getCleanFirebaseUrl(firebaseUrl);
   if (!url) return null;
-  const res = await fetch(url);
+  const token = await user.getIdToken();
+  const separator = url.includes('?') ? '&' : '?';
+  const res = await fetch(`${url}${separator}auth=${encodeURIComponent(token)}`);
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return await res.json();
 }

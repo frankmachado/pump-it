@@ -4,6 +4,14 @@ import {
   savePersistedState,
   syncPushFirebase,
   syncPullFirebase,
+  syncPullLegacyFirebase,
+  loadAccountProfile,
+  saveAccountProfile,
+  watchFirebaseAuth,
+  authenticateWithEmail,
+  authenticateWithProvider,
+  requestPasswordReset,
+  signOutFirebase,
   callGeminiApi,
   parseAiJson,
   buildLocalFallbackPlan,
@@ -11,8 +19,15 @@ import {
 } from './services.js';
 
 let { config: appConfig, data: appData } = loadPersistedState();
+const legacyLocalData = JSON.parse(JSON.stringify(appData));
 let currentTab = 'treinar';
 let selectedChartExercise = '';
+let authUser = null;
+let authReady = false;
+let accountProfileKey = null;
+let authMode = 'signin';
+let authError = '';
+let stopWatchingAuth = null;
 
 let aiLoading = false;
 let lastPhotoAnalysis = null;
@@ -29,11 +44,238 @@ let timerState = {
 
 let touchStartX = 0;
 let touchStartY = 0;
+let cloudSyncInProgress = false;
+let cloudPushPending = false;
+let cloudPushRequired = false;
+let hasUnpushedLocalChanges = false;
+let localDataRevision = 0;
+let cloudSyncIntervalId = null;
+
+function getAccountData(source, profileKey = accountProfileKey) {
+  const data = JSON.parse(JSON.stringify(DEFAULT_DATA));
+  if (!profileKey || !source?.profiles?.[profileKey]) return data;
+  data.profiles[profileKey] = {
+    ...data.profiles[profileKey],
+    ...JSON.parse(JSON.stringify(source.profiles[profileKey])),
+    nutrition: {
+      ...data.profiles[profileKey].nutrition,
+      ...(source.profiles[profileKey].nutrition || {})
+    }
+  };
+  data.sharedSplits = (source.sharedSplits || []).filter(split =>
+    !split.owner || split.owner === 'shared' || split.owner === profileKey
+  );
+  return data;
+}
+
+function hasUsefulProfileData(source, profileKey) {
+  const profile = source?.profiles?.[profileKey];
+  return Boolean(
+    profile &&
+    (Object.keys(profile.refs || {}).length ||
+      Object.keys(profile.logs || {}).length ||
+      profile.activeSession ||
+      profile.nutrition?.meals?.length ||
+      profile.nutrition?.dietPlan ||
+      profile.nutrition?.chatHistory?.length ||
+      JSON.stringify(profile.nutrition?.goal) !== JSON.stringify(DEFAULT_DATA.profiles[profileKey].nutrition.goal) ||
+      (source.sharedSplits || []).some(split => !split.owner || split.owner === 'shared' || split.owner === profileKey))
+  );
+}
+
+function isFirebaseConfigured() {
+  return Boolean(
+    appConfig.firebaseUrl &&
+    appConfig.firebaseApiKey &&
+    appConfig.firebaseAuthDomain &&
+    appConfig.firebaseProjectId &&
+    appConfig.firebaseAppId
+  );
+}
+
+async function loadAuthenticatedAccount(user, profileKey) {
+  accountProfileKey = profileKey;
+  appConfig.activeProfile = profileKey;
+  const cloudData = await syncPullFirebase(appConfig.firebaseUrl, user);
+  if (cloudData && Array.isArray(cloudData.sharedSplits) && cloudData.profiles) {
+    appData = getAccountData(cloudData, profileKey);
+  } else {
+    let source = hasUsefulProfileData(legacyLocalData, profileKey) ? legacyLocalData : null;
+    let migrationWarning = '';
+    try {
+      const legacyCloudData = await syncPullLegacyFirebase(appConfig.firebaseUrl, user);
+      if (!source && legacyCloudData?.profiles) source = legacyCloudData;
+    } catch (error) {
+      console.warn('Não foi possível migrar dados antigos do Firebase:', error);
+      if (!source) migrationWarning = 'Não foi possível importar os dados antigos. Exporte o backup antes de prosseguir ou use Importar Backup nas Configurações.';
+    }
+    appData = getAccountData(source || DEFAULT_DATA, profileKey);
+    await syncPushFirebase(appData, appConfig.firebaseUrl, user);
+    if (migrationWarning) showToast(migrationWarning, 'error');
+  }
+  hasUnpushedLocalChanges = false;
+  cloudPushRequired = false;
+  savePersistedState(appData, appConfig);
+  renderApp();
+  pullFromFirebase(true);
+}
+
+async function handleAuthenticatedUser(user) {
+  authUser = user;
+  authError = '';
+  try {
+    const profileKey = await loadAccountProfile(appConfig.firebaseUrl, user);
+    authReady = true;
+    if (profileKey === 'bakkari' || profileKey === 'raissa') {
+      await loadAuthenticatedAccount(user, profileKey);
+    } else {
+      accountProfileKey = null;
+      renderApp();
+    }
+  } catch (error) {
+    authReady = true;
+    accountProfileKey = null;
+    authError = 'Não foi possível carregar sua conta. Confira a URL e as regras do Firebase.';
+    console.error('Erro ao carregar conta autenticada:', error);
+    renderApp();
+  }
+}
+
+function startFirebaseAuthListener() {
+  if (stopWatchingAuth) stopWatchingAuth();
+  stopWatchingAuth = null;
+  authUser = null;
+  accountProfileKey = null;
+  if (!isFirebaseConfigured()) {
+    authReady = true;
+    setSyncStatus('local', 'Faça login para sincronizar');
+    renderApp();
+    return;
+  }
+
+  authReady = false;
+  authError = '';
+  renderApp();
+  try {
+    stopWatchingAuth = watchFirebaseAuth(appConfig, user => {
+      if (user) {
+        handleAuthenticatedUser(user);
+      } else {
+        const wasAuthenticated = Boolean(authUser);
+        authUser = null;
+        accountProfileKey = null;
+        authReady = true;
+        setSyncStatus('local', 'Faça login para sincronizar');
+        if (wasAuthenticated) {
+          appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
+          savePersistedState(appData, appConfig);
+        }
+        renderApp();
+      }
+    }, error => {
+      authReady = true;
+      authError = 'Falha ao verificar a sessão do Firebase. Revise as configurações.';
+      console.error('Erro de autenticação Firebase:', error);
+      renderApp();
+    });
+  } catch (error) {
+    authReady = true;
+    authError = error.message || 'Configuração Firebase inválida.';
+    renderApp();
+  }
+}
+
+async function assignAccountProfile(event) {
+  event.preventDefault();
+  if (!authUser) return;
+  const profileKey = document.getElementById('account-profile-key')?.value;
+  if (profileKey !== 'bakkari' && profileKey !== 'raissa') return;
+  try {
+    await saveAccountProfile(appConfig.firebaseUrl, authUser, profileKey);
+    await loadAuthenticatedAccount(authUser, profileKey);
+  } catch (error) {
+    authError = 'Não foi possível configurar seu perfil. Confira as regras do Realtime Database.';
+    accountProfileKey = null;
+    console.error('Erro ao configurar perfil da conta:', error);
+    renderApp();
+  }
+}
+
+async function submitEmailAuth(event) {
+  event.preventDefault();
+  if (!isFirebaseConfigured()) {
+    authError = 'Configure primeiro os dados do projeto Firebase.';
+    renderApp();
+    return;
+  }
+  const email = document.getElementById('auth-email')?.value.trim();
+  const password = document.getElementById('auth-password')?.value;
+  if (!email || !password) return;
+  try {
+    await authenticateWithEmail(appConfig, email, password, authMode === 'signup');
+  } catch (error) {
+    authError = error.code === 'auth/weak-password'
+      ? 'A senha precisa ter pelo menos 6 caracteres.'
+      : error.code === 'auth/email-already-in-use'
+        ? 'Este e-mail já possui uma conta. Entre com ela ou use a recuperação de senha.'
+        : 'Não foi possível autenticar. Verifique o e-mail, a senha e a configuração do Firebase.';
+    renderApp();
+  }
+}
+
+async function signInWithProvider(providerName) {
+  if (!isFirebaseConfigured()) {
+    authError = 'Configure primeiro os dados do projeto Firebase.';
+    renderApp();
+    return;
+  }
+  try {
+    await authenticateWithProvider(appConfig, providerName);
+  } catch (error) {
+    authError = error.code === 'auth/unauthorized-domain'
+      ? 'Este domínio ainda não está autorizado nas configurações de Authentication do Firebase.'
+      : 'Não foi possível entrar com este provedor. Confira se ele está habilitado no Firebase.';
+    renderApp();
+  }
+}
+
+async function resetAccountPassword() {
+  const email = document.getElementById('auth-email')?.value.trim();
+  if (!email) {
+    authError = 'Informe seu e-mail para receber o link de redefinição.';
+    renderApp();
+    return;
+  }
+  try {
+    await requestPasswordReset(appConfig, email);
+    showToast('Enviamos um link de redefinição para seu e-mail.', 'success');
+  } catch (error) {
+    authError = 'Não foi possível enviar o e-mail de redefinição. Verifique as configurações.';
+    renderApp();
+  }
+}
+
+async function signOutCurrentUser() {
+  try {
+    await signOutFirebase(appConfig);
+  } catch (error) {
+    showToast('Não foi possível encerrar a sessão.', 'error');
+  }
+}
+
+function setAuthMode(mode) {
+  authMode = mode;
+  authError = '';
+  renderApp();
+}
 
 /* ==================== PERSISTENCE & SYNC ==================== */
 async function saveData(triggerCloud = true) {
+  localDataRevision += 1;
   savePersistedState(appData, appConfig);
-  if (triggerCloud && appConfig.firebaseUrl && appConfig.autoSync) {
+  if (appConfig.firebaseUrl && authUser && accountProfileKey) hasUnpushedLocalChanges = true;
+  if (triggerCloud && appConfig.firebaseUrl && authUser && accountProfileKey && appConfig.autoSync) {
+    cloudPushRequired = true;
     await pushToFirebase(true);
   }
 }
@@ -51,10 +293,20 @@ function setSyncStatus(mode, text) {
 }
 
 async function pushToFirebase(silent = false) {
-  if (!appConfig.firebaseUrl) return;
+  if (!appConfig.firebaseUrl || !authUser || !accountProfileKey) return;
+  if (cloudSyncInProgress) {
+    cloudPushPending = true;
+    return;
+  }
+  cloudSyncInProgress = true;
+  const revisionAtStart = localDataRevision;
   try {
     setSyncStatus('syncing', 'Sincronizando...');
-    await syncPushFirebase(appData, appConfig.firebaseUrl);
+    await syncPushFirebase(getAccountData(appData), appConfig.firebaseUrl, authUser);
+    if (revisionAtStart === localDataRevision) {
+      hasUnpushedLocalChanges = false;
+      cloudPushRequired = false;
+    }
     appConfig.lastSyncedAt = new Date().toISOString();
     savePersistedState(appData, appConfig);
     setSyncStatus('online', 'Nuvem Ativa');
@@ -62,25 +314,58 @@ async function pushToFirebase(silent = false) {
   } catch (e) {
     setSyncStatus('error', 'Erro na Nuvem');
     if (!silent) showToast('Falha ao sincronizar com Firebase.', 'error');
+  } finally {
+    cloudSyncInProgress = false;
+    if (cloudPushPending) {
+      cloudPushPending = false;
+      pushToFirebase(true);
+    }
   }
 }
 
 async function pullFromFirebase(silent = false) {
-  if (!appConfig.firebaseUrl) return;
+  if (!appConfig.firebaseUrl || !authUser || !accountProfileKey || cloudSyncInProgress) return;
+  if (hasUnpushedLocalChanges) {
+    if (cloudPushRequired) await pushToFirebase(true);
+    return;
+  }
+  const revisionAtStart = localDataRevision;
+  cloudSyncInProgress = true;
   try {
     setSyncStatus('syncing', 'Buscando...');
-    const cloudData = await syncPullFirebase(appConfig.firebaseUrl);
+    const cloudData = await syncPullFirebase(appConfig.firebaseUrl, authUser);
     if (cloudData && Array.isArray(cloudData.sharedSplits) && cloudData.profiles) {
-      appData = cloudData;
-      savePersistedState(appData, appConfig);
-      renderApp();
+      if (revisionAtStart !== localDataRevision) {
+        hasUnpushedLocalChanges = true;
+      } else if (JSON.stringify(getAccountData(cloudData)) !== JSON.stringify(getAccountData(appData))) {
+        appData = getAccountData(cloudData);
+        savePersistedState(appData, appConfig);
+        renderApp();
+      }
+      if (revisionAtStart === localDataRevision) hasUnpushedLocalChanges = false;
+    } else if (!cloudData) {
+      await syncPushFirebase(getAccountData(appData), appConfig.firebaseUrl, authUser);
+      if (revisionAtStart === localDataRevision) hasUnpushedLocalChanges = false;
     }
     setSyncStatus('online', 'Nuvem Ativa');
     if (!silent) showToast('Dados sincronizados da nuvem!', 'success');
   } catch (e) {
     setSyncStatus('error', 'Erro na Nuvem');
     if (!silent) showToast('Não foi possível conectar ao Firebase.', 'error');
+  } finally {
+    cloudSyncInProgress = false;
+    if (cloudPushPending) {
+      cloudPushPending = false;
+      pushToFirebase(true);
+    }
   }
+}
+
+function startCloudSync() {
+  if (cloudSyncIntervalId) clearInterval(cloudSyncIntervalId);
+  cloudSyncIntervalId = setInterval(() => {
+    if (document.visibilityState === 'visible') pullFromFirebase(true);
+  }, 15000);
 }
 
 /* ==================== HELPERS & NAVIGATION ==================== */
@@ -146,6 +431,7 @@ function closeModal() {
 }
 
 function switchProfile(profileKey) {
+  if (accountProfileKey && profileKey !== accountProfileKey) return;
   if (appConfig.activeProfile === profileKey) return;
   appConfig.activeProfile = profileKey;
   appConfig.activeExerciseIndex = 0;
@@ -165,6 +451,8 @@ function updateHeaderAndNavUI() {
   const isBakkari = appConfig.activeProfile === 'bakkari';
   const btnB = document.getElementById('btn-profile-bakkari');
   const btnR = document.getElementById('btn-profile-raissa');
+  const profileSwitcher = document.getElementById('profile-switcher');
+  if (profileSwitcher) profileSwitcher.classList.toggle('hidden', !authUser || !accountProfileKey);
 
   if (btnB && btnR) {
     btnB.className = `px-4 py-1.5 rounded-full text-xs font-extrabold transition-all min-h-[34px] flex items-center gap-1.5 ${
@@ -173,6 +461,8 @@ function updateHeaderAndNavUI() {
     btnR.className = `px-4 py-1.5 rounded-full text-xs font-extrabold transition-all min-h-[34px] flex items-center gap-1.5 ${
       !isBakkari ? 'bg-brand text-slate-950 shadow-md shadow-emerald-500/20' : 'text-slate-400 hover:text-white'
     }`;
+    btnB.classList.toggle('hidden', accountProfileKey === 'raissa');
+    btnR.classList.toggle('hidden', accountProfileKey === 'bakkari');
   }
 
   document.querySelectorAll('.nav-btn').forEach(btn => {
@@ -1668,11 +1958,16 @@ function renderEvolucaoView() {
 function saveGeneralSettings(event) {
   event.preventDefault();
   appConfig.firebaseUrl = document.getElementById('cfg-firebase-url').value.trim();
+  appConfig.firebaseApiKey = document.getElementById('cfg-firebase-api-key').value.trim();
+  appConfig.firebaseAuthDomain = document.getElementById('cfg-firebase-auth-domain').value.trim();
+  appConfig.firebaseProjectId = document.getElementById('cfg-firebase-project-id').value.trim();
+  appConfig.firebaseAppId = document.getElementById('cfg-firebase-app-id').value.trim();
   appConfig.geminiApiKey = document.getElementById('cfg-gemini-key').value.trim();
   appConfig.defaultRestSeconds = Math.max(15, parseInt(document.getElementById('cfg-default-rest').value, 10) || 90);
   savePersistedState(appData, appConfig);
+  startFirebaseAuthListener();
   if (appConfig.firebaseUrl) {
-    pullFromFirebase(false);
+    showToast('Configurações salvas. Verifique a sessão da conta.', 'success');
   } else {
     setSyncStatus('local', 'Modo Local');
     showToast('Configurações salvas!', 'success');
@@ -1721,6 +2016,105 @@ function clearAllDataToCleanState() {
   showToast('Todas as fichas e dados foram zerados!', 'info');
 }
 
+function saveFirebaseAuthSettings(event) {
+  event.preventDefault();
+  appConfig.firebaseUrl = document.getElementById('login-firebase-url').value.trim();
+  appConfig.firebaseApiKey = document.getElementById('login-firebase-api-key').value.trim();
+  appConfig.firebaseAuthDomain = document.getElementById('login-firebase-auth-domain').value.trim();
+  appConfig.firebaseProjectId = document.getElementById('login-firebase-project-id').value.trim();
+  appConfig.firebaseAppId = document.getElementById('login-firebase-app-id').value.trim();
+  savePersistedState(appData, appConfig);
+  if (!isFirebaseConfigured()) {
+    authError = 'Preencha todos os dados do Firebase e a URL do Realtime Database.';
+    renderApp();
+    return;
+  }
+  startFirebaseAuthListener();
+}
+
+function renderFirebaseConfigFields(prefix) {
+  return `
+    <label class="block text-xs font-bold text-slate-300 mb-1">URL do Realtime Database</label>
+    <input required type="url" id="${prefix}-firebase-url" value="${escapeAttr(appConfig.firebaseUrl || '')}" placeholder="https://seu-projeto-default-rtdb.firebaseio.com" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none mb-3" />
+    <label class="block text-xs font-bold text-slate-300 mb-1">Web API Key</label>
+    <input required type="text" id="${prefix}-firebase-api-key" value="${escapeAttr(appConfig.firebaseApiKey || '')}" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none mb-3" />
+    <label class="block text-xs font-bold text-slate-300 mb-1">Auth Domain</label>
+    <input required type="text" id="${prefix}-firebase-auth-domain" value="${escapeAttr(appConfig.firebaseAuthDomain || '')}" placeholder="seu-projeto.firebaseapp.com" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none mb-3" />
+    <label class="block text-xs font-bold text-slate-300 mb-1">Project ID</label>
+    <input required type="text" id="${prefix}-firebase-project-id" value="${escapeAttr(appConfig.firebaseProjectId || '')}" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none mb-3" />
+    <label class="block text-xs font-bold text-slate-300 mb-1">App ID</label>
+    <input required type="text" id="${prefix}-firebase-app-id" value="${escapeAttr(appConfig.firebaseAppId || '')}" placeholder="1:123456789:web:..." class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
+  `;
+}
+
+function renderLoginView() {
+  return `
+    <section class="max-w-md mx-auto space-y-4 fade-in">
+      <div class="text-center pt-8 pb-2">
+        <div class="text-4xl mb-3">💪</div>
+        <h2 class="font-display text-2xl font-black text-white">Pump It</h2>
+        <p class="text-sm text-slate-400 mt-1">Entre para acessar seus treinos e sua dieta em qualquer dispositivo.</p>
+      </div>
+
+      ${authError ? `<p role="alert" class="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">${escapeHtml(authError)}</p>` : ''}
+      ${!isFirebaseConfigured() ? `
+        <details open class="glass-card rounded-3xl p-4">
+          <summary class="cursor-pointer text-sm font-bold text-brand">Configurar projeto Firebase</summary>
+          <p class="text-xs text-slate-400 my-3">No Firebase Console, ative E-mail/senha, Google e Apple em Authentication, autorize o domínio publicado e crie o Realtime Database. Copie os dados do app Web abaixo. Faça backup dos dados antigos antes de aplicar as regras de database.rules.json.</p>
+          <form onsubmit="saveFirebaseAuthSettings(event)" class="space-y-2">
+            ${renderFirebaseConfigFields('login')}
+            <button type="submit" class="w-full mt-4 py-3 rounded-full bg-brand text-slate-950 font-extrabold text-xs">Salvar configuração</button>
+          </form>
+        </details>
+      ` : ''}
+
+      ${isFirebaseConfigured() ? `
+        <div class="glass-card rounded-3xl p-4 space-y-3">
+          <div class="flex gap-2">
+            <button type="button" onclick="setAuthMode('signin')" class="flex-1 py-2.5 rounded-full ${authMode === 'signin' ? 'bg-brand text-slate-950' : 'bg-surface-850 text-slate-300'} text-xs font-bold">Entrar</button>
+            <button type="button" onclick="setAuthMode('signup')" class="flex-1 py-2.5 rounded-full ${authMode === 'signup' ? 'bg-brand text-slate-950' : 'bg-surface-850 text-slate-300'} text-xs font-bold">Criar conta</button>
+          </div>
+          <form onsubmit="submitEmailAuth(event)" class="space-y-3">
+            <input id="auth-email" type="email" required autocomplete="email" placeholder="E-mail" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-sm text-white outline-none" />
+            <input id="auth-password" type="password" required minlength="6" autocomplete="${authMode === 'signup' ? 'new-password' : 'current-password'}" placeholder="Senha (mínimo 6 caracteres)" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-sm text-white outline-none" />
+            <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">${authMode === 'signup' ? 'Criar conta com e-mail' : 'Entrar com e-mail'}</button>
+          </form>
+          ${authMode === 'signin' ? `<button type="button" onclick="resetAccountPassword()" class="w-full text-xs text-slate-400 underline">Esqueci minha senha</button>` : ''}
+          <div class="flex items-center gap-3 text-[10px] uppercase tracking-wider text-slate-500"><span class="h-px flex-1 bg-white/10"></span>ou continuar com<span class="h-px flex-1 bg-white/10"></span></div>
+          <button type="button" onclick="signInWithProvider('google')" class="w-full py-3 rounded-full bg-white text-slate-900 font-bold text-sm">Continuar com Google</button>
+          <button type="button" onclick="signInWithProvider('apple')" class="w-full py-3 rounded-full bg-black border border-white/20 text-white font-bold text-sm">Continuar com Apple</button>
+        </div>
+        <details class="text-center text-xs text-slate-500">
+          <summary class="cursor-pointer">Configuração Firebase</summary>
+          <form onsubmit="saveFirebaseAuthSettings(event)" class="glass-card text-left rounded-3xl p-4 mt-3 space-y-2">
+            ${renderFirebaseConfigFields('login')}
+            <button type="submit" class="w-full mt-3 py-3 rounded-full bg-surface-850 text-brand font-bold text-xs">Atualizar configuração</button>
+          </form>
+        </details>
+      ` : ''}
+    </section>
+  `;
+}
+
+function renderAccountProfileSetup() {
+  return `
+    <section class="max-w-md mx-auto pt-10 fade-in">
+      <div class="glass-card rounded-3xl p-5 space-y-4">
+        <h2 class="font-display text-xl font-black text-white">Vincule seu perfil</h2>
+        ${authError ? `<p role="alert" class="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">${escapeHtml(authError)}</p>` : ''}
+        <p class="text-sm text-slate-300">Esta conta (${escapeHtml(authUser?.email || 'conectada')}) terá acesso somente a um perfil. A escolha não poderá ser alterada depois.</p>
+        <form onsubmit="assignAccountProfile(event)" class="space-y-4">
+          <select id="account-profile-key" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-4 py-3 text-sm text-white">
+            <option value="bakkari">Bakkari</option>
+            <option value="raissa">Raíssa</option>
+          </select>
+          <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">Vincular e carregar meus dados</button>
+        </form>
+      </div>
+    </section>
+  `;
+}
+
 function renderConfigView() {
   return `
     <div class="mb-4">
@@ -1740,8 +2134,29 @@ function renderConfigView() {
       </div>
 
       <div>
-        <label class="block text-xs font-bold text-slate-300 mb-1">URL Firebase Realtime Database (Sincronizar 2 Celulares)</label>
+        <label class="block text-xs font-bold text-slate-300 mb-1">URL Firebase Realtime Database (sincronizar dispositivos)</label>
         <input type="url" id="cfg-firebase-url" value="${escapeAttr(appConfig.firebaseUrl || '')}" placeholder="https://seu-projeto-default-rtdb.firebaseio.com" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
+        <p class="text-[11px] text-slate-400 mt-1.5">Os dados são salvos em uma área privada por conta Firebase.</p>
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Firebase Web API Key</label>
+        <input type="text" id="cfg-firebase-api-key" value="${escapeAttr(appConfig.firebaseApiKey || '')}" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Firebase Auth Domain</label>
+        <input type="text" id="cfg-firebase-auth-domain" value="${escapeAttr(appConfig.firebaseAuthDomain || '')}" placeholder="seu-projeto.firebaseapp.com" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Firebase Project ID</label>
+        <input type="text" id="cfg-firebase-project-id" value="${escapeAttr(appConfig.firebaseProjectId || '')}" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Firebase App ID</label>
+        <input type="text" id="cfg-firebase-app-id" value="${escapeAttr(appConfig.firebaseAppId || '')}" placeholder="1:123456789:web:..." class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
       </div>
 
       <div>
@@ -1765,6 +2180,9 @@ function renderConfigView() {
       <button onclick="clearAllDataToCleanState()" class="w-full py-3 rounded-full bg-rose-500/10 hover:bg-rose-500/20 text-xs font-bold text-rose-300 mt-2">
         Zerar Todas as Fichas e Registros
       </button>
+      <button onclick="signOutCurrentUser()" class="w-full py-3 rounded-full bg-surface-850 hover:bg-surface-800 text-xs font-bold text-white mt-2">
+        Sair da conta (${escapeHtml(authUser?.email || 'conectada')})
+      </button>
     </div>
   `;
 }
@@ -1786,9 +2204,30 @@ function handleCardTouchEnd(e) {
 }
 
 function renderApp() {
-  updateHeaderAndNavUI();
   const mainEl = document.getElementById('app-main');
   if (!mainEl) return;
+  const nav = document.getElementById('app-nav');
+  const profileSwitcher = document.getElementById('profile-switcher');
+  if (!authReady) {
+    if (nav) nav.classList.add('hidden');
+    if (profileSwitcher) profileSwitcher.classList.add('hidden');
+    mainEl.innerHTML = '<div class="pt-16 text-center text-sm text-slate-400">Verificando sessão...</div>';
+    return;
+  }
+  if (!authUser) {
+    if (nav) nav.classList.add('hidden');
+    if (profileSwitcher) profileSwitcher.classList.add('hidden');
+    mainEl.innerHTML = renderLoginView();
+    return;
+  }
+  if (!accountProfileKey) {
+    if (nav) nav.classList.add('hidden');
+    if (profileSwitcher) profileSwitcher.classList.add('hidden');
+    mainEl.innerHTML = renderAccountProfileSetup();
+    return;
+  }
+  if (nav) nav.classList.remove('hidden');
+  updateHeaderAndNavUI();
 
   if (currentTab === 'treinar') mainEl.innerHTML = renderTreinarView();
   else if (currentTab === 'fichas') mainEl.innerHTML = renderFichasView();
@@ -1830,6 +2269,13 @@ Object.assign(window, {
   clearCoachChat,
   selectChartExercise,
   saveGeneralSettings,
+  saveFirebaseAuthSettings,
+  assignAccountProfile,
+  submitEmailAuth,
+  signInWithProvider,
+  resetAccountPassword,
+  setAuthMode,
+  signOutCurrentUser,
   exportBackupJson,
   importBackupJson,
   clearAllDataToCleanState,
@@ -1838,10 +2284,10 @@ Object.assign(window, {
 });
 
 window.addEventListener('DOMContentLoaded', () => {
-  renderApp();
-  if (appConfig.firebaseUrl) {
-    pullFromFirebase(true);
-  } else {
-    setSyncStatus('local', 'Modo Local');
-  }
+  startCloudSync();
+  window.addEventListener('online', () => pullFromFirebase(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') pullFromFirebase(true);
+  });
+  startFirebaseAuthListener();
 });
