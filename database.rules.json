@@ -47,6 +47,9 @@
         "totalWorkingDone": {
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000"
         },
+        "totalReps": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000"
+        },
         "totalVolume": {
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000000"
         },

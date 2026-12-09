@@ -299,8 +299,8 @@ export async function fetchPublicWorkoutCheckins(firebaseUrl, options = {}) {
 export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin, postId = null) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !user?.uid) throw new Error('Firebase ou usuário ausente.');
-  if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 120 * 1024) {
-    throw new Error('A foto precisa ter menos de 120 KB após a compressão.');
+  if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 115 * 1024) {
+    throw new Error('A foto precisa ter menos de 115 KB após a compressão.');
   }
 
   const token = await user.getIdToken();
@@ -318,8 +318,8 @@ export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin, postI
 export async function updatePublicWorkoutCheckin(firebaseUrl, user, postId, checkin) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !user?.uid || !postId) throw new Error('Firebase, usuário ou check-in ausente.');
-  if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 120 * 1024) {
-    throw new Error('A foto precisa ter menos de 120 KB após a compressão.');
+  if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 115 * 1024) {
+    throw new Error('A foto precisa ter menos de 115 KB após a compressão.');
   }
 
   const token = await user.getIdToken();
@@ -345,8 +345,8 @@ export async function deletePublicWorkoutCheckin(firebaseUrl, user, postId) {
 export async function updatePublicWorkoutCheckinPhoto(firebaseUrl, user, postId, photoDataUrl) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !user?.uid || !postId) throw new Error('Firebase, usuário ou check-in ausente.');
-  if (!photoDataUrl || photoDataUrl.length >= 120 * 1024) {
-    throw new Error('A foto precisa ter menos de 120 KB após a compressão.');
+  if (!photoDataUrl || photoDataUrl.length >= 115 * 1024) {
+    throw new Error('A foto precisa ter menos de 115 KB após a compressão.');
   }
 
   const token = await user.getIdToken();
