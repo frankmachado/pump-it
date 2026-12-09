@@ -48,6 +48,7 @@ let pendingWorkoutCheckinPhoto = '';
 let pendingWorkoutCheckinPostId = null;
 let pendingManualActivityCheckinPostId = null;
 let manualActivityCheckinEditingId = null;
+let manualActivityCheckinPostId = null;
 let manualActivityPhotoDataUrl = '';
 let manualActivityPhotoCompressing = false;
 let manualActivityCheckinSaving = false;
@@ -582,9 +583,30 @@ function getWeeklySplitForDay(day) {
 }
 
 function getProfileCheckinsForDate(dateKey) {
-  return calendarWorkoutCheckins.filter(checkin =>
+  const publicRecords = calendarWorkoutCheckins.filter(checkin =>
     checkin.profileKey === accountProfileKey && checkin.dateKey === dateKey
   );
+  const historyRecords = Array.isArray(getProfile().checkins) ? getProfile().checkins : [];
+  const localRecords = historyRecords
+    .filter(checkin => checkin.profileKey === accountProfileKey && checkin.dateKey === dateKey)
+    .map(checkin => {
+      const linkedPost = publicRecords.find(post =>
+        post.id === checkin.postId || post.id === checkin.id
+      );
+      return linkedPost
+        ? { ...checkin, ...linkedPost, id: linkedPost.id, localHistoryId: checkin.id, postId: linkedPost.id, hasLocalHistory: true }
+        : { ...checkin, localHistoryId: checkin.id, hasLocalHistory: true };
+    });
+  const visiblePostIds = new Set(localRecords.map(checkin => checkin.postId || checkin.id));
+  const unlinkedPublicRecords = publicRecords
+    .filter(checkin => !visiblePostIds.has(checkin.id))
+    .map(checkin => ({ ...checkin, postId: checkin.id }));
+  return [...localRecords, ...unlinkedPublicRecords];
+}
+
+function canEditCheckin(checkin) {
+  if (!authUser || checkin.profileKey !== accountProfileKey) return false;
+  return checkin.uid === authUser.uid || (checkin.hasLocalHistory && !checkin.uid);
 }
 
 function getActivityTypeLabel(activityType) {
@@ -609,7 +631,12 @@ function renderCheckinsView() {
               <p class="text-sm font-extrabold text-white">${escapeHtml(checkin.profileName || 'Treino concluído')}</p>
               <p class="text-[11px] text-slate-400">${escapeHtml(dateLabel)}</p>
             </div>
-            <span class="shrink-0 rounded-full bg-brand/15 px-2.5 py-1 text-[10px] font-bold text-brand">Check-in</span>
+            <div class="flex shrink-0 items-center gap-2">
+              <span class="rounded-full bg-brand/15 px-2.5 py-1 text-[10px] font-bold text-brand">Check-in</span>
+              ${checkin.profileKey === accountProfileKey && checkin.uid === authUser?.uid
+                ? `<button type="button" onclick="openManualActivityCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-surface-850 px-3 py-1.5 text-[10px] font-bold text-brand">Editar</button>`
+                : ''}
+            </div>
           </div>
             <p class="mb-1 text-[10px] font-bold uppercase tracking-wider text-brand">${escapeHtml(getActivityTypeLabel(checkin.activityType))}</p>
             <h3 class="font-display text-lg font-black text-white">${escapeHtml(checkin.workoutName || 'Treino')}</h3>
@@ -627,6 +654,7 @@ function renderCheckinsView() {
               <span class="text-xs font-bold text-white">${Number(checkin.totalVolume) || 0} kg</span>
             </div>
           </div>
+          ${checkin.observations ? `<p class="mt-3 whitespace-pre-wrap text-xs text-slate-300">${escapeHtml(checkin.observations)}</p>` : ''}
         </div>
       </article>
     `;
@@ -696,11 +724,13 @@ function renderCheckinsView() {
           <div class="min-w-0">
             <p class="font-bold text-white">${escapeHtml(getActivityTypeLabel(checkin.activityType))} • ${escapeHtml(checkin.workoutName || 'Atividade')}</p>
             <p class="text-[11px] text-slate-400">${Number(checkin.durationMin) || 0} min${checkin.photoDataUrl ? ' • foto' : ''}</p>
+            <p class="text-[10px] text-slate-500">${Number(checkin.totalWorkingDone) || 0} séries • ${Number(checkin.totalVolume) || 0} kg</p>
+            ${checkin.observations ? `<p class="mt-1 whitespace-pre-wrap text-[11px] text-slate-400">${escapeHtml(checkin.observations)}</p>` : ''}
             ${checkin.photoDataUrl ? `<img src="${escapeAttr(checkin.photoDataUrl)}" alt="Foto de ${escapeAttr(checkin.workoutName || 'atividade')}" loading="lazy" class="mt-2 max-h-36 rounded-lg object-cover" />` : ''}
           </div>
           <div class="flex shrink-0 flex-col items-end gap-2">
             <span class="text-brand">✓</span>
-            ${checkin.uid === authUser?.uid && checkin.activityType !== 'musculacao'
+            ${canEditCheckin(checkin)
               ? `<button type="button" onclick="openManualActivityCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-surface-850 px-3 py-1.5 text-[10px] font-bold text-brand">Editar</button>`
               : ''}
           </div>
@@ -757,21 +787,38 @@ function renderManualActivityPhotoPreview() {
     : '<p class="text-center text-[11px] text-slate-500">Nenhuma foto selecionada.</p>';
 }
 
+function findCheckinForEditing(checkinId) {
+  const publicCheckin = [...calendarWorkoutCheckins, ...publicWorkoutCheckins]
+    .find(checkin => checkin.id === checkinId);
+  const historyRecords = Array.isArray(getProfile().checkins) ? getProfile().checkins : [];
+  const historyCheckin = historyRecords.find(checkin =>
+    checkin.id === checkinId || checkin.postId === checkinId
+  );
+  if (!publicCheckin && !historyCheckin) return null;
+  const linkedPostId = publicCheckin?.uid === authUser?.uid
+    ? publicCheckin.id
+    : historyCheckin?.postId || null;
+  return {
+    ...(historyCheckin || {}),
+    ...(publicCheckin || {}),
+    id: historyCheckin?.id || publicCheckin?.id || checkinId,
+    localHistoryId: historyCheckin?.id || null,
+    postId: linkedPostId,
+    hasLocalHistory: Boolean(historyCheckin)
+  };
+}
+
 function openManualActivityCheckin(checkinId = null) {
-  const existingCheckin = checkinId
-    ? [...calendarWorkoutCheckins, ...publicWorkoutCheckins].find(checkin => checkin.id === checkinId)
-    : null;
-  if (checkinId && (
-    !existingCheckin ||
-    existingCheckin.uid !== authUser?.uid ||
-    existingCheckin.profileKey !== accountProfileKey ||
-    existingCheckin.activityType === 'musculacao'
-  )) {
-    showToast('Só é possível editar suas atividades registradas manualmente.', 'error');
+  const existingCheckin = checkinId ? findCheckinForEditing(checkinId) : null;
+  if (checkinId && (!existingCheckin || !canEditCheckin(existingCheckin))) {
+    showToast('Você só pode editar atividades do seu perfil.', 'error');
     return;
   }
 
-  manualActivityCheckinEditingId = existingCheckin?.id || null;
+  manualActivityCheckinEditingId = existingCheckin
+    ? (existingCheckin.localHistoryId || existingCheckin.id)
+    : null;
+  manualActivityCheckinPostId = existingCheckin?.postId || null;
   pendingManualActivityCheckinPostId = null;
   manualActivityPhotoDataUrl = existingCheckin?.photoDataUrl || '';
   const selectedActivityType = existingCheckin?.activityType || 'corrida';
@@ -780,8 +827,8 @@ function openManualActivityCheckin(checkinId = null) {
   ).join('');
   openModal(`
     <div class="mb-4">
-      <h3 class="font-display text-lg font-black text-white">${existingCheckin ? 'Editar atividade' : 'Registrar atividade'}</h3>
-      <p class="mt-1 text-xs text-slate-400">Registre corrida, caminhada ou outra atividade e, se quiser, anexe uma foto.</p>
+      <h3 class="font-display text-lg font-black text-white">${existingCheckin ? 'Editar check-in' : 'Registrar atividade'}</h3>
+      <p class="mt-1 text-xs text-slate-400">Atualize os dados da atividade, as observações e a foto.</p>
     </div>
     <form onsubmit="saveManualActivityCheckin(event)" class="space-y-3">
       <div>
@@ -791,12 +838,26 @@ function openManualActivityCheckin(checkinId = null) {
         </select>
       </div>
       <div>
-        <label for="manual-activity-name" class="mb-1 block text-xs font-bold text-slate-300">Detalhe (opcional)</label>
+        <label for="manual-activity-name" class="mb-1 block text-xs font-bold text-slate-300">Nome do treino/atividade</label>
         <input id="manual-activity-name" maxlength="80" value="${escapeAttr(existingCheckin?.workoutName || '')}" placeholder="Ex.: corrida no parque" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
       </div>
       <div>
         <label for="manual-activity-duration" class="mb-1 block text-xs font-bold text-slate-300">Duração em minutos</label>
         <input id="manual-activity-duration" type="number" min="1" max="1440" value="${Number(existingCheckin?.durationMin) || 30}" required class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label for="manual-activity-sets" class="mb-1 block text-xs font-bold text-slate-300">Séries concluídas</label>
+          <input id="manual-activity-sets" type="number" min="0" max="1000" value="${Number(existingCheckin?.totalWorkingDone) || 0}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+        </div>
+        <div>
+          <label for="manual-activity-volume" class="mb-1 block text-xs font-bold text-slate-300">Volume (kg)</label>
+          <input id="manual-activity-volume" type="number" min="0" max="10000000" step="any" value="${Number(existingCheckin?.totalVolume) || 0}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+        </div>
+      </div>
+      <div>
+        <label for="manual-activity-observations" class="mb-1 block text-xs font-bold text-slate-300">Observações (opcional)</label>
+        <textarea id="manual-activity-observations" maxlength="500" rows="3" placeholder="Como foi a atividade?" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none">${escapeHtml(existingCheckin?.observations || '')}</textarea>
       </div>
       <div>
         <label for="manual-activity-photo" class="block cursor-pointer rounded-xl bg-surface-850 px-4 py-3 text-center text-xs font-bold text-brand">Escolher ou tirar foto</label>
@@ -863,13 +924,11 @@ async function saveManualActivityCheckin(event) {
   const cancelButton = document.getElementById('cancel-manual-activity');
   const error = document.getElementById('manual-activity-error');
   const existingCheckin = manualActivityCheckinEditingId
-    ? [...calendarWorkoutCheckins, ...publicWorkoutCheckins].find(checkin => checkin.id === manualActivityCheckinEditingId)
+    ? findCheckinForEditing(manualActivityCheckinEditingId)
     : null;
   if (manualActivityCheckinEditingId && (
     !existingCheckin ||
-    existingCheckin.uid !== authUser.uid ||
-    existingCheckin.profileKey !== accountProfileKey ||
-    existingCheckin.activityType === 'musculacao'
+    !canEditCheckin(existingCheckin)
   )) {
     if (error) {
       error.textContent = 'Esta atividade não está mais disponível para edição.';
@@ -895,34 +954,59 @@ async function saveManualActivityCheckin(event) {
     activityType,
     dateKey: existingCheckin?.dateKey || getLocalDateKey(new Date()),
     durationMin,
-    totalWorkingDone: 0,
-    totalVolume: 0,
+    totalWorkingDone: Number(document.getElementById('manual-activity-sets').value),
+    totalVolume: Number(document.getElementById('manual-activity-volume').value),
+    observations: document.getElementById('manual-activity-observations').value.trim(),
     createdAt: existingCheckin?.createdAt || Date.now(),
     ...(manualActivityPhotoDataUrl ? { photoDataUrl: manualActivityPhotoDataUrl } : {})
   };
   delete checkin.id;
+  delete checkin.postId;
+  delete checkin.localHistoryId;
+  delete checkin.hasLocalHistory;
   if (!manualActivityPhotoDataUrl) delete checkin.photoDataUrl;
+
+  if (
+    !Number.isInteger(checkin.totalWorkingDone) ||
+    checkin.totalWorkingDone < 0 ||
+    checkin.totalWorkingDone > 1000 ||
+    !Number.isFinite(checkin.totalVolume) ||
+    checkin.totalVolume < 0 ||
+    checkin.totalVolume > 10000000 ||
+    checkin.observations.length > 500
+  ) {
+    if (error) {
+      error.textContent = 'Confira séries, volume e observações antes de salvar.';
+      error.classList.remove('hidden');
+    }
+    if (button) button.disabled = false;
+    return;
+  }
 
   try {
     manualActivityCheckinSaving = true;
     if (cancelButton) cancelButton.disabled = true;
-    const postId = manualActivityCheckinEditingId || (pendingManualActivityCheckinPostId ||= makePublicCheckinId());
-    if (manualActivityCheckinEditingId) {
+    const postId = manualActivityCheckinPostId || (pendingManualActivityCheckinPostId ||= makePublicCheckinId());
+    if (manualActivityCheckinPostId) {
       await updatePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, postId, checkin);
     } else {
       await savePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, checkin, postId);
     }
-    const savedCheckin = { ...checkin, id: postId, uid: authUser.uid };
+    const localHistoryId = manualActivityCheckinEditingId || postId;
+    const savedCheckin = { ...checkin, id: localHistoryId, postId, uid: authUser.uid };
     const profile = appData.profiles[accountProfileKey];
     if (profile) {
       if (!Array.isArray(profile.checkins)) profile.checkins = [];
-      const historyIndex = profile.checkins.findIndex(item => item.id === postId);
+      const historyIndex = profile.checkins.findIndex(item =>
+        item.id === localHistoryId || item.postId === postId
+      );
       if (historyIndex < 0) profile.checkins.push(savedCheckin);
       else profile.checkins[historyIndex] = savedCheckin;
       await saveData(true);
     }
     pendingManualActivityCheckinPostId = null;
     manualActivityCheckinEditingId = null;
+    manualActivityCheckinPostId = null;
     manualActivityPhotoDataUrl = '';
     closeModal();
     showToast(existingCheckin ? 'Atividade atualizada!' : `${activity.label} registrada!`, 'success');
@@ -950,6 +1034,7 @@ async function saveManualActivityCheckin(event) {
 function cancelManualActivityCheckin() {
   pendingManualActivityCheckinPostId = null;
   manualActivityCheckinEditingId = null;
+  manualActivityCheckinPostId = null;
   manualActivityPhotoDataUrl = '';
   closeModal();
 }

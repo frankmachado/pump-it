@@ -32,6 +32,9 @@
         "workoutName": {
           ".validate": "newData.isString() && newData.val().length <= 80"
         },
+        "observations": {
+          ".validate": "newData.isString() && newData.val().length <= 500"
+        },
         "durationMin": {
           ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 1440"
         },
