@@ -232,9 +232,16 @@ async function signInWithProvider(providerName) {
   try {
     await authenticateWithProvider(appConfig, providerName);
   } catch (error) {
-    authError = error.code === 'auth/unauthorized-domain'
-      ? 'Este domínio ainda não está autorizado nas configurações de Authentication do Firebase.'
-      : 'Não foi possível entrar com este provedor. Confira se ele está habilitado no Firebase.';
+    const providerErrors = {
+      'auth/unauthorized-domain': 'Este domínio ainda não está autorizado nas configurações de Authentication do Firebase.',
+      'auth/operation-not-allowed': `O login com ${providerName === 'google' ? 'Google' : 'Apple'} não está habilitado no Firebase Authentication.`,
+      'auth/popup-blocked': 'O navegador bloqueou a janela de login. Permita pop-ups para este site e tente novamente.',
+      'auth/popup-closed-by-user': 'A janela de login foi fechada antes de concluir a autenticação.',
+      'auth/cancelled-popup-request': 'Já existe uma janela de login aberta. Conclua-a ou feche-a antes de tentar novamente.'
+    };
+    authError = providerErrors[error.code]
+      || `Não foi possível entrar com ${providerName === 'google' ? 'Google' : 'Apple'} (${error.code || 'erro desconhecido'}). Confira o provedor e o domínio autorizado no Firebase.`;
+    console.error('Erro ao entrar com provedor Firebase:', error);
     renderApp();
   }
 }

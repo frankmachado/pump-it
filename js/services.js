@@ -67,6 +67,12 @@ export function loadPersistedState() {
     console.warn('Erro ao ler config local:', e);
   }
 
+  config.firebaseUrl = config.firebaseUrl || DEFAULT_CONFIG.firebaseUrl;
+  config.firebaseApiKey = config.firebaseApiKey || DEFAULT_CONFIG.firebaseApiKey;
+  config.firebaseAuthDomain = config.firebaseAuthDomain || DEFAULT_CONFIG.firebaseAuthDomain;
+  config.firebaseProjectId = config.firebaseProjectId || DEFAULT_CONFIG.firebaseProjectId;
+  config.firebaseAppId = config.firebaseAppId || DEFAULT_CONFIG.firebaseAppId;
+
   try {
     const savedData = localStorage.getItem(STORAGE_KEY);
     if (savedData) {
