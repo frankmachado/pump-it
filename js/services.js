@@ -341,53 +341,59 @@ export function buildLocalFallbackPlan(profileName, objective, stats, prefs, inc
     strategyTip: `Meta estimada para ${bodyWeight}kg (${objective}): cerca de ${protein}g de proteína em 4 refeições. ${availableFoods ? `Adapte as opções aos alimentos informados: ${availableFoods}.` : ''} ${trainingSetup ? `Considere a experiência/equipamentos informados: ${trainingSetup}.` : ''} Ajuste porções conforme sua rotina e orientação profissional.`,
     suggestedWorkouts: includeWorkout ? [
       {
-        splitName: 'Treino A • Peito e tríceps',
-        focusGroups: ['peito', 'triceps'],
+        sequence: 1,
+        workoutType: 'leg1',
+        splitName: 'Leg 1 • Quadríceps e panturrilhas',
+        focusGroups: ['quadriceps', 'panturrilhas'],
         exercises: [
-          { name: 'Supino reto (barra, halteres ou máquina)', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
-          { name: 'Supino inclinado', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' },
-          { name: 'Crucifixo ou peck deck', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' },
-          { name: 'Tríceps na polia', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' }
+          { name: 'Agachamento ou leg press', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições', region: 'lower', muscleGroups: ['quadriceps'] },
+          { name: 'Cadeira extensora', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições', region: 'lower', muscleGroups: ['quadriceps'] },
+          { name: 'Panturrilha em pé ou sentada', warmupSets: 0, workingSets: 4, repsRange: '10-15 repetições', region: 'lower', muscleGroups: ['panturrilhas'] }
         ]
       },
       {
-        splitName: 'Treino B • Costas e bíceps',
-        focusGroups: ['costas', 'biceps'],
+        sequence: 2,
+        workoutType: 'push',
+        splitName: 'Push • Peito, ombros e tríceps',
+        focusGroups: ['peito', 'ombros', 'triceps'],
         exercises: [
-          { name: 'Puxada frontal', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
-          { name: 'Remada baixa', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' },
-          { name: 'Remada unilateral', warmupSets: 0, workingSets: 3, repsRange: '10-12 repetições' },
-          { name: 'Rosca direta', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' }
+          { name: 'Supino reto (barra, halteres ou máquina)', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições', region: 'upper', muscleGroups: ['peito'] },
+          { name: 'Desenvolvimento com halteres ou máquina', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições', region: 'upper', muscleGroups: ['ombros'] },
+          { name: 'Tríceps na polia', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições', region: 'upper', muscleGroups: ['triceps'] }
         ]
       },
       {
-        splitName: 'Treino C • Quadríceps e glúteos',
-        focusGroups: ['quadriceps', 'gluteos'],
+        sequence: 3,
+        workoutType: 'pull',
+        splitName: 'Pull • Costas, bíceps e ombro posterior',
+        focusGroups: ['costas', 'biceps', 'ombro_posterior'],
         exercises: [
-          { name: 'Agachamento ou leg press', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
-          { name: 'Cadeira extensora', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' },
-          { name: 'Elevação pélvica', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' },
-          { name: 'Afundo ou passada', warmupSets: 0, workingSets: 2, repsRange: '8-12 por perna' }
+          { name: 'Puxada frontal', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições', region: 'upper', muscleGroups: ['costas'] },
+          { name: 'Remada baixa', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições', region: 'upper', muscleGroups: ['costas'] },
+          { name: 'Face pull ou crucifixo inverso', warmupSets: 0, workingSets: 3, repsRange: '12-15 repetições', region: 'upper', muscleGroups: ['ombro_posterior'] },
+          { name: 'Rosca direta', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições', region: 'upper', muscleGroups: ['biceps'] }
         ]
       },
       {
-        splitName: 'Treino D • Ombros e abdômen',
-        focusGroups: ['ombros', 'abdomen'],
+        sequence: 4,
+        workoutType: 'leg2',
+        splitName: 'Leg 2 • Posteriores e glúteos',
+        focusGroups: ['posterior', 'gluteos'],
         exercises: [
-          { name: 'Desenvolvimento com halteres ou máquina', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
-          { name: 'Elevação lateral', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' },
-          { name: 'Face pull', warmupSets: 0, workingSets: 3, repsRange: '12-15 repetições' },
-          { name: 'Prancha', warmupSets: 0, workingSets: 3, repsRange: '30-60 segundos' }
+          { name: 'Levantamento romeno com halteres', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições', region: 'lower', muscleGroups: ['posterior'] },
+          { name: 'Mesa flexora', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições', region: 'lower', muscleGroups: ['posterior'] },
+          { name: 'Elevação pélvica', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições', region: 'lower', muscleGroups: ['gluteos'] }
         ]
       },
       {
-        splitName: 'Treino E • Posterior e panturrilhas',
-        focusGroups: ['posterior', 'panturrilhas'],
+        sequence: 5,
+        workoutType: 'upper',
+        splitName: 'Upper Foco • Superiores complementares',
+        focusGroups: ['peito', 'costas', 'ombros'],
         exercises: [
-          { name: 'Levantamento romeno com halteres', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
-          { name: 'Mesa flexora', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições' },
-          { name: 'Flexora sentada', warmupSets: 0, workingSets: 2, repsRange: '10-15 repetições' },
-          { name: 'Panturrilha em pé ou sentada', warmupSets: 0, workingSets: 4, repsRange: '10-15 repetições' }
+          { name: 'Supino inclinado com halteres', warmupSets: 1, workingSets: 2, repsRange: '10-12 repetições', region: 'upper', muscleGroups: ['peito'] },
+          { name: 'Remada unilateral', warmupSets: 0, workingSets: 2, repsRange: '10-12 repetições', region: 'upper', muscleGroups: ['costas'] },
+          { name: 'Elevação lateral', warmupSets: 0, workingSets: 2, repsRange: '12-15 repetições', region: 'upper', muscleGroups: ['ombros'] }
         ]
       }
     ] : []

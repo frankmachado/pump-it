@@ -79,6 +79,7 @@ const MUSCLE_FOCUS_OPTIONS = [
   { id: 'peito', label: 'Peito' },
   { id: 'costas', label: 'Costas' },
   { id: 'ombros', label: 'Ombros' },
+  { id: 'ombro_posterior', label: 'Ombro posterior' },
   { id: 'biceps', label: 'Bíceps' },
   { id: 'triceps', label: 'Tríceps' },
   { id: 'quadriceps', label: 'Quadríceps' },
@@ -87,6 +88,63 @@ const MUSCLE_FOCUS_OPTIONS = [
   { id: 'panturrilhas', label: 'Panturrilhas' },
   { id: 'abdomen', label: 'Abdômen' }
 ];
+const AI_WORKOUT_SEQUENCE = [
+  { type: 'leg1', label: 'Leg 1', region: 'lower', requiredGroups: ['quadriceps', 'panturrilhas'] },
+  { type: 'push', label: 'Push', region: 'upper', requiredGroups: ['peito', 'triceps'] },
+  { type: 'pull', label: 'Pull', region: 'upper', requiredGroups: ['costas', 'biceps', 'ombro_posterior'] },
+  { type: 'leg2', label: 'Leg 2', region: 'lower', requiredGroups: ['posterior', 'gluteos'] },
+  { type: 'upper', label: 'Upper Foco', region: 'upper', requiredGroups: [] }
+];
+const LOWER_BODY_GROUPS = new Set(['quadriceps', 'posterior', 'gluteos', 'panturrilhas']);
+const UPPER_BODY_GROUPS = new Set(['peito', 'costas', 'ombros', 'ombro_posterior', 'biceps', 'triceps']);
+const CORE_GROUPS = new Set(['abdomen']);
+
+function isValidAiWorkoutProgram(workouts, requireExerciseRegions = true) {
+  if (!Array.isArray(workouts) || workouts.length !== AI_WORKOUT_SEQUENCE.length) return false;
+  const knownGroups = new Set(MUSCLE_FOCUS_OPTIONS.map(group => group.id));
+
+  return workouts.every((workout, index) => {
+    const expected = AI_WORKOUT_SEQUENCE[index];
+    if (
+      !workout ||
+      workout.sequence !== index + 1 ||
+      workout.workoutType !== expected.type ||
+      typeof workout.splitName !== 'string' ||
+      !workout.splitName.trim() ||
+      !Array.isArray(workout.focusGroups) ||
+      !Array.isArray(workout.exercises) ||
+      workout.exercises.length === 0
+    ) return false;
+
+    const focusGroups = new Set(workout.focusGroups);
+    if (
+      focusGroups.size !== workout.focusGroups.length ||
+      workout.focusGroups.some(group => !knownGroups.has(group)) ||
+      expected.requiredGroups.some(group => !focusGroups.has(group)) ||
+      (expected.region === 'upper' && workout.focusGroups.some(group => LOWER_BODY_GROUPS.has(group))) ||
+      (expected.region === 'lower' && workout.focusGroups.some(group => UPPER_BODY_GROUPS.has(group)))
+    ) return false;
+
+    if (expected.type === 'upper' && !workout.focusGroups.some(group => UPPER_BODY_GROUPS.has(group))) return false;
+
+    return workout.exercises.every(exercise => {
+      if (!exercise || typeof exercise.name !== 'string' || !exercise.name.trim()) return false;
+      if (!requireExerciseRegions) return true;
+      if (
+        ![expected.region, 'core'].includes(exercise.region) ||
+        !Array.isArray(exercise.muscleGroups) ||
+        exercise.muscleGroups.length === 0
+      ) return false;
+      return exercise.muscleGroups.every(group =>
+        knownGroups.has(group) &&
+        (workout.focusGroups.includes(group) || CORE_GROUPS.has(group)) &&
+        ((exercise.region === 'upper' && UPPER_BODY_GROUPS.has(group)) ||
+          (exercise.region === 'lower' && LOWER_BODY_GROUPS.has(group)) ||
+          (exercise.region === 'core' && CORE_GROUPS.has(group)))
+      );
+    });
+  });
+}
 
 function getLocalDateKey(date) {
   const year = date.getFullYear();
@@ -2265,6 +2323,21 @@ function deleteExercise(splitId, exId) {
   showToast('Exercício removido.', 'info');
 }
 
+function getWeeklyWorkoutSequence(splits = getVisibleSplits()) {
+  const saved = getProfile().weeklySchedule;
+  const splitById = new Map(splits.map(split => [split.id, split]));
+  if (Array.isArray(saved) && saved.length === 7) {
+    const scheduled = WEEKLY_PLAN_DAYS
+      .map(({ day }) => saved.find(entry => entry.day === day))
+      .filter(entry => entry?.splitId && entry.splitId !== 'free')
+      .map(entry => splitById.get(entry.splitId));
+    if (scheduled.length === 5 && scheduled.every(Boolean) && new Set(scheduled.map(split => split.id)).size === 5) {
+      return scheduled;
+    }
+  }
+  return splits.slice(0, 5);
+}
+
 function getProfileWeeklySchedule() {
   const saved = getProfile().weeklySchedule;
   if (Array.isArray(saved) && saved.length === 7) {
@@ -2272,9 +2345,10 @@ function getProfileWeeklySchedule() {
       saved.find(entry => entry.day === day) || { day, splitId: '' }
     );
   }
+  const workoutSequence = getWeeklyWorkoutSequence();
   return WEEKLY_PLAN_DAYS.map(({ day }, index) => ({
     day,
-    splitId: index < 5 ? '' : 'free'
+    splitId: index < 5 ? workoutSequence[index]?.id || '' : 'free'
   }));
 }
 
@@ -2291,26 +2365,31 @@ function validateWeeklyPlan(schedule, splits) {
   if (schedule.some(entry => !entry.splitId) || workoutDays.length !== 5 || freeDays.length !== 2) {
     return { error: 'Escolha uma ficha para 5 dias e deixe exatamente 2 dias livres.', warnings: [] };
   }
-  if (new Set(workoutDays.map(entry => entry.splitId)).size !== 5) {
+  if (splits.length < 5) {
+    return { error: `Crie mais ${5 - splits.length} ficha(s) para completar a sequência de cinco treinos.`, warnings: [] };
+  }
+
+  const concreteWorkoutDays = workoutDays.filter(entry => entry.splitId !== 'train');
+  if (concreteWorkoutDays.length > 0 && concreteWorkoutDays.length !== 5) {
+    return { error: 'A sequência semanal está incompleta. Atualize os dias ativos para preservar a ordem.', warnings: [] };
+  }
+  if (concreteWorkoutDays.length === 5 && new Set(concreteWorkoutDays.map(entry => entry.splitId)).size !== 5) {
     return { error: 'Selecione 5 fichas diferentes, uma para cada dia de treino.', warnings: [] };
   }
-  if (workoutDays.some(entry => !splits.some(split => split.id === entry.splitId))) {
+  if (concreteWorkoutDays.some(entry => !splits.some(split => split.id === entry.splitId))) {
     return { error: 'Uma ficha selecionada não está mais disponível. Atualize a agenda.', warnings: [] };
   }
 
-  const byDay = new Map(schedule.map(entry => [entry.day, entry.splitId]));
   const warnings = [];
-  WEEKLY_PLAN_DAYS.forEach((day, index) => {
-    const nextDay = WEEKLY_PLAN_DAYS[(index + 1) % WEEKLY_PLAN_DAYS.length];
-    const splitId = byDay.get(day.day);
-    const nextSplitId = byDay.get(nextDay.day);
-    if (!splitId || splitId === 'free' || !nextSplitId || nextSplitId === 'free') return;
-    const first = splits.find(split => split.id === splitId);
-    const second = splits.find(split => split.id === nextSplitId);
+  const sequence = concreteWorkoutDays.length === 5
+    ? concreteWorkoutDays.map(entry => splits.find(split => split.id === entry.splitId))
+    : getWeeklyWorkoutSequence(splits);
+  sequence.slice(0, -1).forEach((first, index) => {
+    const second = sequence[index + 1];
     const overlap = (first?.focusGroups || []).filter(group => (second?.focusGroups || []).includes(group));
     if (overlap.length) {
       const labels = overlap.map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group);
-      warnings.push(`${day.label}/${nextDay.label}: ${labels.join(', ')}`);
+      warnings.push(`Treino ${index + 1}/Treino ${index + 2}: ${labels.join(', ')}`);
     }
   });
   return { error: '', warnings };
@@ -2319,7 +2398,18 @@ function validateWeeklyPlan(schedule, splits) {
 function updateWeeklyPlanMessage() {
   const message = document.getElementById('weekly-plan-message');
   if (!message) return;
-  const validation = validateWeeklyPlan(getWeeklyPlanSelectionFromForm(), getVisibleSplits());
+  const schedule = getWeeklyPlanSelectionFromForm();
+  const splits = getVisibleSplits();
+  const validation = validateWeeklyPlan(schedule, splits);
+  const sequencePreview = document.getElementById('weekly-plan-sequence');
+  if (sequencePreview) {
+    const sequence = getWeeklyWorkoutSequence(splits);
+    const activeDays = schedule.filter(entry => entry.splitId === 'train');
+    sequencePreview.textContent = activeDays.map((entry, index) => {
+      const label = WEEKLY_PLAN_DAYS.find(day => day.day === entry.day)?.label || '';
+      return `${label}: ${sequence[index]?.name || 'ficha não disponível'}`;
+    }).join(' → ') || 'Escolha cinco dias de treino para ver a sequência.';
+  }
   if (validation.error) {
     message.textContent = validation.error;
     message.className = 'mt-3 text-[11px] text-amber-300';
@@ -2334,13 +2424,20 @@ function updateWeeklyPlanMessage() {
 
 function saveWeeklySchedule(event) {
   event.preventDefault();
-  const schedule = getWeeklyPlanSelectionFromForm();
-  const validation = validateWeeklyPlan(schedule, getVisibleSplits());
+  const selection = getWeeklyPlanSelectionFromForm();
+  const visibleSplits = getVisibleSplits();
+  const validation = validateWeeklyPlan(selection, visibleSplits);
   if (validation.error) {
     showToast(validation.error, 'error');
     return;
   }
 
+  const workoutSequence = getWeeklyWorkoutSequence(visibleSplits);
+  let workoutIndex = 0;
+  const schedule = selection.map(entry => ({
+    day: entry.day,
+    splitId: entry.splitId === 'free' ? 'free' : workoutSequence[workoutIndex++].id
+  }));
   getProfile().weeklySchedule = schedule;
   saveData(true);
   renderApp();
@@ -2355,30 +2452,36 @@ function saveWeeklySchedule(event) {
 function renderWeeklyScheduleCard(profile, visibleSplits) {
   const schedule = getProfileWeeklySchedule();
   const validation = validateWeeklyPlan(schedule, visibleSplits);
+  const workoutSequence = getWeeklyWorkoutSequence(visibleSplits);
+  let workoutIndex = 0;
+  const sequencePreview = schedule
+    .filter(entry => entry.splitId && entry.splitId !== 'free')
+    .map(entry => {
+      const label = WEEKLY_PLAN_DAYS.find(day => day.day === entry.day)?.label || '';
+      const split = workoutSequence[workoutIndex++];
+      return `${label}: ${split?.name || 'ficha não disponível'}`;
+    })
+    .join(' → ') || 'Escolha cinco dias de treino para ver a sequência.';
   return `
     <section class="glass-card rounded-3xl p-4 mb-4">
       <div class="mb-3">
         <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Planejamento semanal • ${escapeHtml(profile.name)}</span>
         <h3 class="font-display text-lg font-black text-white">5 treinos + 2 dias livres</h3>
-        <p class="mt-1 text-[11px] text-slate-400">Atribua uma ficha diferente a cada um dos 5 dias de treino. Os 2 dias restantes ficam livres para atividade opcional.</p>
+        <p class="mt-1 text-[11px] text-slate-400">Escolha quais 2 dias serão descanso/livre. As outras 5 sessões recebem as fichas automaticamente na sequência, sem reordenar os treinos.</p>
         ${visibleSplits.length < 5 ? `<p class="mt-2 text-[11px] text-amber-300">Crie mais ${5 - visibleSplits.length} ficha(s) para completar a agenda de cinco treinos.</p>` : ''}
       </div>
+      <p id="weekly-plan-sequence" class="mb-3 text-[10px] leading-relaxed text-brand">${escapeHtml(sequencePreview)}</p>
       <form onsubmit="saveWeeklySchedule(event)" class="space-y-2">
         ${WEEKLY_PLAN_DAYS.map(({ day, label }) => {
           const entry = schedule.find(item => item.day === day);
-          const selectedValue = entry?.splitId || '';
+          const selectedValue = entry?.splitId === 'free' ? 'free' : entry?.splitId ? 'train' : '';
           return `
             <label class="flex items-center gap-3 rounded-xl bg-surface-950/75 px-3 py-2">
               <span class="w-16 shrink-0 text-xs font-bold text-slate-300">${label}</span>
               <select id="weekly-plan-${day}" onchange="updateWeeklyPlanMessage()" class="min-w-0 flex-1 bg-surface-900 rounded-lg px-2 py-2 text-xs text-white outline-none">
-                <option value="" ${selectedValue === '' ? 'selected' : ''}>Escolha uma ficha</option>
-                <option value="free" ${selectedValue === 'free' ? 'selected' : ''}>Dia livre</option>
-                ${visibleSplits.map(split => {
-                  const focusLabels = (split.focusGroups || [])
-                    .map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group)
-                    .join(' + ');
-                  return `<option value="${escapeAttr(split.id)}" ${selectedValue === split.id ? 'selected' : ''}>${escapeHtml(split.name)}${focusLabels ? ` • ${escapeHtml(focusLabels)}` : ''}</option>`;
-                }).join('')}
+                <option value="" ${selectedValue === '' ? 'selected' : ''}>Escolha</option>
+                <option value="train" ${selectedValue === 'train' ? 'selected' : ''}>Treino na sequência</option>
+                <option value="free" ${selectedValue === 'free' ? 'selected' : ''}>Descanso / Livre</option>
               </select>
             </label>
           `;
@@ -2586,8 +2689,20 @@ async function generateAiPlanFromGoal(event) {
   renderApp();
 
   try {
-    const prompt = `Crie um plano de alimentação e treino personalizado para ${profile.name}. Objetivo: ${objective}. Dados e nível de atividade: ${stats || 'Não informado'}. Preferências, restrições ou alimentos que gosta: ${prefs || 'Não informado'}. Alimentos disponíveis em casa: ${availableFoods || 'não informados'}. Experiência e equipamentos de treino disponíveis: ${trainingSetup || 'não informados'}. As refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes. ${includeWorkout ? `Crie EXATAMENTE 5 fichas diferentes para a semana, cada uma com foco em grupos musculares complementares e diferentes das fichas adjacentes; deixe 2 dias livres. Considere objetivo, experiência, equipamentos disponíveis e demais dados informados. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.` : 'Retorne suggestedWorkouts como array vazio.'} Não invente dados pessoais que não foram fornecidos.`;
+    const prompt = `Crie um plano de alimentação e treino personalizado para ${profile.name}.
+Objetivo selecionado: ${objective}. Dados e nível de atividade: ${stats || 'Não informado'}.
+Preferências, restrições ou alimentos que gosta: ${prefs || 'Não informado'}.
+Alimentos disponíveis em casa: ${availableFoods || 'não informados'}.
+Experiência e equipamentos de treino disponíveis: ${trainingSetup || 'não informados'}.
+As refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes.
+${includeWorkout
+    ? `Gere obrigatoriamente 5 sessões ativas, em sequência fixa: 1 Leg 1 (quadríceps/panturrilhas), 2 Push (peito/ombros/tríceps), 3 Pull (costas/bíceps/ombro posterior), 4 Leg 2 (posteriores/glúteos) e 5 Upper Foco (grupos superiores complementares ao objetivo). A agenda do app terá exatamente 2 dias livres, fora de suggestedWorkouts; não inclua sessões livres nesse array. Considere objetivo, experiência, equipamentos disponíveis e dados informados para ajustar volume, intensidade e exercícios.
+REGRA ANATÔMICA OBRIGATÓRIA: nunca misture exercícios ou grupos de membros inferiores (quadríceps, posteriores, glúteos, panturrilhas) com membros superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão. Cada exercício deve informar region e muscleGroups corretos; use region "core" apenas para abdômen. Não classifique um exercício incorretamente para contornar a regra. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.`
+    : 'Retorne suggestedWorkouts como array vazio e não gere sessões de treino.'}
+Não invente dados pessoais que não foram fornecidos.`;
+    const workoutSystemInstruction = `Você gera planos para o Pump It e deve seguir o objetivo selecionado e os dados fornecidos. Se a solicitação incluir treinos, produza exatamente 5 sessões ordenadas: Leg 1, Push, Pull, Leg 2 e Upper Foco. A agenda do app reserva exatamente 2 dias livres fora dessas sessões. Nunca misture exercícios/grupos de membros superiores com inferiores no mesmo dia; cada exercício deve declarar region (upper, lower ou core) e muscleGroups coerentes. Leg 1 e Leg 2 são apenas inferiores; Push, Pull e Upper Foco são apenas superiores; abdomen/core pode acompanhar qualquer sessão. Ajuste volume, intensidade e seleção dos exercícios ao objetivo, experiência e equipamentos. Preserve sem alterações a estrutura de dailyTargets, mealsPlan, strategyTip e alternativas da dieta; retorne somente os campos definidos no schema JSON.`;
     const payload = {
+      systemInstruction: { parts: [{ text: workoutSystemInstruction }] },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         responseMimeType: 'application/json',
@@ -2619,18 +2734,33 @@ async function generateAiPlanFromGoal(event) {
               items: {
                 type: 'OBJECT',
                 properties: {
+                  sequence: { type: 'NUMBER' },
+                  workoutType: { type: 'STRING', enum: AI_WORKOUT_SEQUENCE.map(workout => workout.type) },
                   splitName: { type: 'STRING' },
-                  focusGroups: { type: 'ARRAY', items: { type: 'STRING' } },
+                  focusGroups: {
+                    type: 'ARRAY',
+                    items: { type: 'STRING', enum: MUSCLE_FOCUS_OPTIONS.map(group => group.id) }
+                  },
                   exercises: {
                     type: 'ARRAY',
                     items: {
                       type: 'OBJECT',
-                      properties: { name: { type: 'STRING' }, warmupSets: { type: 'NUMBER' }, workingSets: { type: 'NUMBER' }, repsRange: { type: 'STRING' } },
-                      required: ['name', 'warmupSets', 'workingSets', 'repsRange']
+                      properties: {
+                        name: { type: 'STRING' },
+                        warmupSets: { type: 'NUMBER' },
+                        workingSets: { type: 'NUMBER' },
+                        repsRange: { type: 'STRING' },
+                        region: { type: 'STRING', enum: ['upper', 'lower', 'core'] },
+                        muscleGroups: {
+                          type: 'ARRAY',
+                          items: { type: 'STRING', enum: MUSCLE_FOCUS_OPTIONS.map(group => group.id) }
+                        }
+                      },
+                      required: ['name', 'warmupSets', 'workingSets', 'repsRange', 'region', 'muscleGroups']
                     }
                   }
                 },
-                required: ['splitName', 'focusGroups', 'exercises']
+                required: ['sequence', 'workoutType', 'splitName', 'focusGroups', 'exercises']
               },
             }
           },
@@ -2643,20 +2773,9 @@ async function generateAiPlanFromGoal(event) {
     const plan = parseAiJson(result?.candidates?.[0]?.content?.parts?.[0]?.text);
     const hasMealAlternatives = Array.isArray(plan.mealsPlan) && plan.mealsPlan.length > 0 &&
       plan.mealsPlan.every(meal => Array.isArray(meal.alternatives) && meal.alternatives.length >= 2);
-    const hasFiveDistinctWorkouts = !includeWorkout || (
-      Array.isArray(plan.suggestedWorkouts) &&
-      plan.suggestedWorkouts.length === 5 &&
-      new Set(plan.suggestedWorkouts.map(workout => workout.splitName.trim().toLowerCase())).size === 5 &&
-      plan.suggestedWorkouts.every(workout =>
-        Array.isArray(workout.exercises) &&
-        workout.exercises.length > 0 &&
-        Array.isArray(workout.focusGroups) &&
-        workout.focusGroups.length > 0 &&
-        workout.focusGroups.every(group => MUSCLE_FOCUS_OPTIONS.some(option => option.id === group))
-      )
-    );
-    if (!hasMealAlternatives || !hasFiveDistinctWorkouts) {
-      throw new Error('O plano gerado não trouxe alternativas de refeições ou cinco fichas distintas.');
+    const hasValidWorkoutProgram = !includeWorkout || isValidAiWorkoutProgram(plan.suggestedWorkouts);
+    if (!hasMealAlternatives || !hasValidWorkoutProgram) {
+      throw new Error('O plano gerado não trouxe alternativas de refeições ou uma sequência de cinco treinos válida.');
     }
     if (!includeWorkout) plan.suggestedWorkouts = [];
     nut.goal = {
@@ -2685,8 +2804,8 @@ async function generateAiPlanFromGoal(event) {
 function applyAiWorkoutToFichas() {
   const profile = getProfile();
   const workouts = profile.nutrition.dietPlan?.suggestedWorkouts;
-  if (!Array.isArray(workouts) || workouts.length !== 5) {
-    showToast('Gere novamente o plano para criar cinco fichas semanais.', 'error');
+  if (!isValidAiWorkoutProgram(workouts)) {
+    showToast('Gere novamente o plano para importar cinco fichas em sequência e sem mistura anatômica.', 'error');
     return;
   }
 
@@ -2695,6 +2814,8 @@ function applyAiWorkoutToFichas() {
     id: `split_ai_${createdAt}_${splitIndex}`,
     name: workout.splitName || `Treino ${String.fromCharCode(65 + splitIndex)} (${profile.name})`,
     owner: appConfig.activeProfile,
+    weeklySequence: splitIndex + 1,
+    workoutType: workout.workoutType,
     focusGroups: workout.focusGroups.filter(group => MUSCLE_FOCUS_OPTIONS.some(option => option.id === group)),
     exercises: workout.exercises.map((ex, exerciseIndex) => ({
       id: `ex_ai_${createdAt}_${splitIndex}_${exerciseIndex}`,
@@ -2738,7 +2859,7 @@ async function sendCoachChatMessage(event) {
     const splitsSummary = visibleSplits.length > 0
       ? visibleSplits.map(s => `${s.name} (${s.exercises.map(e => e.name).join(', ')})`).join(' | ')
       : 'Nenhuma ficha montada ainda';
-    const systemInstruction = `Você é o Coach IA do app Pump It, especialista em nutrição esportiva e musculação. Você está conversando com ${profile.name}. Objetivo: ${nut.goal.objective}. Meta diária: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína, ${nut.goal.carbs}g carbo, ${nut.goal.fat}g gordura. Fichas atuais: ${splitsSummary}. Seja prático e direto em português.`;
+    const systemInstruction = `Você é o Coach IA do app Pump It, especialista em nutrição esportiva e musculação. Você está conversando com ${profile.name}. Objetivo: ${nut.goal.objective}. Meta diária: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína, ${nut.goal.carbs}g carbo, ${nut.goal.fat}g gordura. Fichas atuais: ${splitsSummary}. Seja prático e direto em português. Ao gerar/recomendar uma divisão semanal, use 5 sessões nesta ordem fixa: Leg 1, Push, Pull, Leg 2, Upper Foco, além de 2 dias livres. Nunca misture exercícios de membros inferiores (quadríceps, posteriores, glúteos, panturrilhas) com superiores (peito, costas, ombros, bíceps, tríceps) no mesmo dia. Ajuste volume e intensidade ao objetivo e dados da pessoa.`;
 
     const recentTurns = nut.chatHistory.slice(-8).map(m => ({
       role: m.role === 'user' ? 'user' : 'model',
@@ -2771,6 +2892,7 @@ function renderDietaView() {
   const nut = profile.nutrition;
   const plan = nut.dietPlan;
   const suggestedWorkouts = Array.isArray(plan?.suggestedWorkouts) ? plan.suggestedWorkouts : [];
+  const hasImportableWorkoutProgram = isValidAiWorkoutProgram(suggestedWorkouts, false);
   const subTab = appConfig.dietaSubTab || 'plano';
   const today = new Date().toISOString().slice(0, 10);
   const todayMeals = nut.meals.filter(m => m.date === today);
@@ -2937,7 +3059,7 @@ function renderDietaView() {
             `).join('')}
           </div>
 
-          ${suggestedWorkouts.length === 5 ? `
+          ${hasImportableWorkoutProgram ? `
             <div class="pt-2 border-t subtle-border">
               <div class="mb-2 flex items-center justify-between gap-2">
                 <span class="text-xs font-extrabold text-white">Divisão semanal • 5 fichas + 2 dias livres</span>
@@ -2948,7 +3070,7 @@ function renderDietaView() {
               <div class="space-y-2">
                 ${suggestedWorkouts.map((workout, index) => `
                   <div class="rounded-2xl bg-surface-950/70 p-3">
-                    <p class="text-xs font-bold text-white">Dia ${index + 1} • ${escapeHtml(workout.splitName)}</p>
+                    <p class="text-xs font-bold text-white">Sessão ${workout.sequence || index + 1} • ${escapeHtml(workout.splitName)}</p>
                     <p class="mt-0.5 text-[10px] text-brand">${escapeHtml(workout.focusGroups.map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group).join(' • '))}</p>
                     <div class="mt-1 space-y-0.5">
                       ${workout.exercises.map(ex => `<p class="text-[11px] text-slate-400">• ${escapeHtml(ex.name)} (${Number(ex.workingSets) || 0} séries • ${escapeHtml(ex.repsRange)})</p>`).join('')}
@@ -2957,6 +3079,8 @@ function renderDietaView() {
                 `).join('')}
               </div>
             </div>
+          ` : suggestedWorkouts.length ? `
+            <p class="rounded-2xl bg-amber-500/10 p-3 text-[11px] text-amber-200">Este plano salvo usa o formato antigo de fichas. Gere novamente para validar e importar a sequência anatômica de cinco treinos.</p>
           ` : plan.suggestedWorkout?.exercises?.length ? `
             <p class="rounded-2xl bg-amber-500/10 p-3 text-[11px] text-amber-200">Este plano antigo contém apenas uma ficha. Gere novamente para montar cinco fichas complementares e dois dias livres.</p>
           ` : ''}
