@@ -8,7 +8,7 @@ import {
   onAuthStateChanged,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
-  signInWithRedirect,
+  signInWithPopup,
   signOut
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 
@@ -38,14 +38,14 @@ export function authenticateWithEmail(config, email, password, createAccount = f
     : signInWithEmailAndPassword(auth, email, password);
 }
 
-export function authenticateWithProvider(config, providerName) {
+export async function authenticateWithProvider(config, providerName) {
   const auth = getFirebaseAuth(config);
   const provider = providerName === 'apple' ? new OAuthProvider('apple.com') : new GoogleAuthProvider();
   if (providerName === 'apple') {
     provider.addScope('email');
     provider.addScope('name');
   }
-  return signInWithRedirect(auth, provider);
+  return await signInWithPopup(auth, provider);
 }
 
 export function requestPasswordReset(config, email) {
