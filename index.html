@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="pt-BR" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#090d16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Pump It" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="apple-touch-icon" href="data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%2300d48a'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='290'%3E%F0%9F%92%AA%3C/text%3E%3C/svg%3E" />
+  <title>Pump It • Bakkari & Raíssa</title>
+
+  <!-- Google Fonts: Lato -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Lato:ital,wght@0,300;0,400;0,700;0,900;1,400&display=swap" rel="stylesheet" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          fontFamily: {
+            sans: ['"Lato"', 'system-ui', 'sans-serif'],
+            display: ['"Lato"', 'system-ui', 'sans-serif'],
+          },
+          colors: {
+            surface: {
+              950: '#090d16',
+              900: '#111827',
+              850: '#182132',
+              800: '#212d42',
+              700: '#334155',
+            },
+            brand: {
+              DEFAULT: '#00d48a',
+              hover: '#00b877',
+              light: '#4ae8b0',
+              muted: 'rgba(0, 212, 138, 0.12)',
+            }
+          }
+        }
+      }
+    };
+  </script>
+
+  <!-- Identidade Visual Separada -->
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body class="min-h-screen flex flex-col bg-surface-950 text-slate-100 select-none">
+
+  <!-- ==================== TOP HEADER ==================== -->
+  <header class="sticky top-0 z-30 bg-surface-950/90 backdrop-blur-xl border-b subtle-border px-4 py-3.5">
+    <div class="max-w-lg mx-auto flex items-center justify-between gap-2">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-2xl bg-gradient-to-tr from-emerald-500 via-brand to-teal-300 flex items-center justify-center text-slate-950 text-xl shadow-md shadow-emerald-500/20" role="img" aria-label="Muque Pump It">
+          💪
+        </div>
+        <div>
+          <h1 class="font-display text-[17px] font-black tracking-tight text-white leading-none">Pump <span class="text-brand">It</span></h1>
+          <div class="flex items-center gap-1.5 mt-1">
+            <span id="sync-dot" class="w-1.5 h-1.5 rounded-full bg-slate-500"></span>
+            <span id="sync-text" class="text-[11px] font-medium text-slate-400">Modo Local</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Profile Switcher -->
+      <div class="flex items-center bg-surface-900/90 p-1 rounded-full border subtle-border">
+        <button id="btn-profile-bakkari" onclick="switchProfile('bakkari')" class="px-4 py-1.5 rounded-full text-xs font-bold transition-all min-h-[34px] flex items-center gap-1.5">
+          Bakkari
+        </button>
+        <button id="btn-profile-raissa" onclick="switchProfile('raissa')" class="px-4 py-1.5 rounded-full text-xs font-bold transition-all min-h-[34px] flex items-center gap-1.5">
+          Raíssa
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- ==================== MAIN CONTENT AREA ==================== -->
+  <main id="app-main" class="flex-1 max-w-lg w-full mx-auto px-4 pt-4 pb-44"></main>
+
+  <!-- ==================== FLOATING REST TIMER ==================== -->
+  <div id="floating-timer" class="hidden fixed bottom-[80px] left-0 right-0 z-40 px-3.5 pointer-events-none">
+    <div id="floating-timer-card" class="max-w-lg mx-auto bg-surface-900/95 backdrop-blur-2xl border border-brand/35 rounded-3xl shadow-2xl shadow-black/90 p-4 pointer-events-auto slide-up transition-colors">
+      <div class="w-full h-1.5 bg-surface-800 rounded-full overflow-hidden mb-3">
+        <div id="timer-progress-bar" class="h-full bg-brand rounded-full transition-all duration-300" style="width: 100%"></div>
+      </div>
+
+      <div class="flex items-center justify-between gap-2">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-1.5">
+            <span id="timer-pulse-dot" class="inline-block w-2 h-2 rounded-full bg-brand animate-ping"></span>
+            <span id="timer-status-label" class="text-[11px] font-bold uppercase tracking-wider text-brand">Descanso</span>
+          </div>
+          <p id="timer-exercise-name" class="text-xs text-slate-300 truncate font-medium mt-0.5">Exercício</p>
+        </div>
+
+        <div id="timer-display" class="font-display text-2xl font-black tabular-nums text-white tracking-tight px-2">
+          01:30
+        </div>
+
+        <div class="flex items-center gap-1.5">
+          <button onclick="adjustTimer(-15)" class="px-2.5 py-2 rounded-full bg-surface-800 hover:bg-surface-700 text-xs font-bold text-slate-200 min-h-[38px]">-15s</button>
+          <button onclick="adjustTimer(15)" class="px-2.5 py-2 rounded-full bg-surface-800 hover:bg-surface-700 text-xs font-bold text-slate-200 min-h-[38px]">+15s</button>
+          <button onclick="toggleTimerPause()" class="p-2.5 rounded-full bg-brand text-slate-950 font-bold min-h-[38px] min-w-[38px] flex items-center justify-center shadow-md shadow-emerald-500/20">
+            <svg id="icon-timer-pause" class="w-4 h-4" fill="currentColor" viewBox="0 0 24 24"><path d="M6 4h4v16H6V4zm8 0h4v16h-4V4z"/></svg>
+            <svg id="icon-timer-play" class="w-4 h-4 hidden" fill="currentColor" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button onclick="stopTimer()" class="p-2.5 rounded-full bg-surface-800 hover:bg-red-500/20 hover:text-red-400 text-slate-400 min-h-[38px] min-w-[38px] flex items-center justify-center">
+            <svg class="w-4 h-4" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M6 18L18 6M6 6l12 12"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== FIXED BOTTOM NAVIGATION ==================== -->
+  <nav class="fixed bottom-0 left-0 right-0 z-30 bg-surface-950/90 backdrop-blur-xl border-t subtle-border px-2 py-2">
+    <div class="max-w-lg mx-auto grid grid-cols-5 gap-1">
+      <button onclick="setTab('treinar')" id="nav-treinar" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-2xl min-h-[52px] transition-all">
+        <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" /></svg>
+        <span class="text-[10px] font-bold">Treinar</span>
+      </button>
+
+      <button onclick="setTab('fichas')" id="nav-fichas" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-2xl min-h-[52px] transition-all">
+        <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-3 7h3m-3 4h3m-6-4h.01M9 16h.01" /></svg>
+        <span class="text-[10px] font-bold">Fichas</span>
+      </button>
+
+      <button onclick="setTab('dieta')" id="nav-dieta" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-2xl min-h-[52px] transition-all">
+        <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M9.663 17h4.673M12 3v1m6.364 1.636l-.707.707M21 12h-1M4 12H3m3.343-5.657l-.707-.707m2.828 9.9a5 5 0 117.072 0l-.548.547A3.374 3.374 0 0014 18.469V19a2 2 0 11-4 0v-.531c0-.895-.356-1.754-.988-2.386l-.548-.547z" /></svg>
+        <span class="text-[10px] font-bold">Dieta IA</span>
+      </button>
+
+      <button onclick="setTab('evolucao')" id="nav-evolucao" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-2xl min-h-[52px] transition-all">
+        <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M7 12l3-3 3 3 4-4M8 21l4-4 4 4M3 4h18M4 4h16v12a1 1 0 01-1 1H5a1 1 0 01-1-1V4z" /></svg>
+        <span class="text-[10px] font-bold">Evolução</span>
+      </button>
+
+      <button onclick="setTab('config')" id="nav-config" class="nav-btn flex flex-col items-center justify-center py-1.5 rounded-2xl min-h-[52px] transition-all">
+        <svg class="w-5 h-5 mb-0.5" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" /><path stroke-linecap="round" stroke-linejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" /></svg>
+        <span class="text-[10px] font-bold">Config</span>
+      </button>
+    </div>
+  </nav>
+
+  <!-- ==================== MODAL & TOAST CONTAINERS ==================== -->
+  <div id="modal-backdrop" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4">
+    <div id="modal-content" class="w-full max-w-lg bg-surface-900 border subtle-border rounded-t-3xl sm:rounded-3xl p-6 max-h-[90vh] overflow-y-auto shadow-2xl slide-up"></div>
+  </div>
+
+  <div id="toast-container" class="fixed bottom-24 left-1/2 -translate-x-1/2 z-50 pointer-events-none flex flex-col gap-2 w-full max-w-sm px-4"></div>
+
+  <!-- Módulo Principal da Aplicação -->
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

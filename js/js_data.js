@@ -1,0 +1,45 @@
+export const STORAGE_KEY = 'pump_it_data_clean_v1';
+export const CONFIG_KEY = 'pump_it_config_clean_v1';
+
+export const DEFAULT_CONFIG = {
+  activeProfile: 'bakkari',
+  selectedSplitId: '',
+  activeExerciseIndex: 0,
+  workoutViewMode: 'card',
+  dietaSubTab: 'plano',
+  firebaseUrl: '',
+  geminiApiKey: '',
+  autoSync: true,
+  defaultRestSeconds: 90,
+  lastSyncedAt: null
+};
+
+export const DEFAULT_DATA = {
+  sharedSplits: [],
+  profiles: {
+    bakkari: {
+      name: 'Bakkari',
+      refs: {},
+      logs: {},
+      activeSession: null,
+      nutrition: {
+        goal: { objective: 'Hipertrofia', calories: 2500, protein: 175, carbs: 280, fat: 70 },
+        meals: [],
+        dietPlan: null,
+        chatHistory: []
+      }
+    },
+    raissa: {
+      name: 'Raíssa',
+      refs: {},
+      logs: {},
+      activeSession: null,
+      nutrition: {
+        goal: { objective: 'Definição & Tonificação', calories: 1850, protein: 135, carbs: 190, fat: 55 },
+        meals: [],
+        dietPlan: null,
+        chatHistory: []
+      }
+    }
+  }
+};

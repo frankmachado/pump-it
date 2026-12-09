@@ -1,0 +1,190 @@
+import { STORAGE_KEY, CONFIG_KEY, DEFAULT_CONFIG, DEFAULT_DATA } from './data.js';
+
+export function loadPersistedState() {
+  let config = { ...DEFAULT_CONFIG };
+  let data = JSON.parse(JSON.stringify(DEFAULT_DATA));
+
+  try {
+    const savedCfg = localStorage.getItem(CONFIG_KEY);
+    if (savedCfg) config = { ...config, ...JSON.parse(savedCfg) };
+  } catch (e) {
+    console.warn('Erro ao ler config local:', e);
+  }
+
+  try {
+    const savedData = localStorage.getItem(STORAGE_KEY);
+    if (savedData) {
+      const parsed = JSON.parse(savedData);
+      if (parsed && Array.isArray(parsed.sharedSplits) && parsed.profiles) {
+        data = parsed;
+      }
+    }
+  } catch (e) {
+    console.warn('Erro ao ler dados locais:', e);
+  }
+
+  ['bakkari', 'raissa'].forEach(key => {
+    if (!data.profiles[key]) {
+      data.profiles[key] = JSON.parse(JSON.stringify(DEFAULT_DATA.profiles[key]));
+    }
+    if (!data.profiles[key].nutrition) {
+      data.profiles[key].nutrition = JSON.parse(JSON.stringify(DEFAULT_DATA.profiles[key].nutrition));
+    }
+  });
+
+  return { config, data };
+}
+
+export function savePersistedState(data, config) {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+    localStorage.setItem(CONFIG_KEY, JSON.stringify(config));
+  } catch (e) {
+    console.error('Erro ao salvar no navegador:', e);
+  }
+}
+
+export function getCleanFirebaseUrl(firebaseUrl) {
+  let url = (firebaseUrl || '').trim();
+  if (!url) return '';
+  url = url.replace(/\/+$/, '');
+  if (!url.endsWith('.json')) url += '/pump_it_shared.json';
+  return url;
+}
+
+export async function syncPushFirebase(data, firebaseUrl) {
+  const url = getCleanFirebaseUrl(firebaseUrl);
+  if (!url) return false;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data)
+  });
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return true;
+}
+
+export async function syncPullFirebase(firebaseUrl) {
+  const url = getCleanFirebaseUrl(firebaseUrl);
+  if (!url) return null;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return await res.json();
+}
+
+export async function callGeminiApi(apiKey, payload, maxRetries = 2) {
+  const cleanKey = (apiKey || '').trim();
+  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${cleanKey}`;
+  let delay = 1000;
+
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      const response = await fetch(apiUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      if (!response.ok) {
+        if (response.status === 429 && attempt < maxRetries) {
+          await new Promise(r => setTimeout(r, delay));
+          delay *= 2;
+          continue;
+        }
+        throw new Error('HTTP ' + response.status);
+      }
+      return await response.json();
+    } catch (err) {
+      if (attempt === maxRetries) throw err;
+      await new Promise(r => setTimeout(r, delay));
+      delay *= 2;
+    }
+  }
+}
+
+export function parseAiJson(rawText) {
+  if (!rawText) throw new Error('Resposta vazia');
+  const cleaned = rawText
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```\s*$/i, '')
+    .trim();
+  return JSON.parse(cleaned);
+}
+
+export function buildLocalFallbackPlan(profileName, objective, stats, prefs, includeWorkout) {
+  const weightMatch = (stats || '').match(/(\d{2,3})\s*kg/i);
+  const bodyWeight = weightMatch ? parseInt(weightMatch[1], 10) : (profileName === 'Bakkari' ? 78 : 60);
+  const isCut = objective.toLowerCase().includes('definição') || objective.toLowerCase().includes('emagrecimento');
+  const isBulk = objective.toLowerCase().includes('hipertrofia');
+
+  const calories = Math.round(bodyWeight * (isCut ? 26 : isBulk ? 34 : 30));
+  const protein = Math.round(bodyWeight * 2.0);
+  const fat = Math.round(bodyWeight * 0.85);
+  const carbs = Math.max(80, Math.round((calories - (protein * 4 + fat * 9)) / 4));
+
+  return {
+    dailyTargets: { calories, protein, carbs, fat },
+    mealsPlan: [
+      {
+        title: 'Café da Manhã Proteico',
+        foods: `3 ovos mexidos + 2 fatias de pão integral + 1 banana (${prefs || 'rotina padrão'})`,
+        calories: Math.round(calories * 0.24),
+        protein: Math.round(protein * 0.24)
+      },
+      {
+        title: 'Almoço (Refeição Principal)',
+        foods: '150g peito de frango grelhado + arroz branco/integral + feijão + salada verde com 1 col. azeite',
+        calories: Math.round(calories * 0.34),
+        protein: Math.round(protein * 0.34)
+      },
+      {
+        title: 'Lanche da Tarde / Pré-Treino',
+        foods: '1 scoop de whey protein + 40g aveia + 1 fruta ou iogurte natural',
+        calories: Math.round(calories * 0.16),
+        protein: Math.round(protein * 0.18)
+      },
+      {
+        title: 'Jantar / Pós-Treino',
+        foods: '150g patinho moído ou tilápia + batata inglesa/mandioca + legumes cozidos',
+        calories: Math.round(calories * 0.26),
+        protein: Math.round(protein * 0.24)
+      }
+    ],
+    strategyTip: `Meta calculada para ${bodyWeight}kg (${objective}): mantenha ~${protein}g de proteína divididas em 4 refeições e hidratação de ${Math.round(bodyWeight * 35)}ml/dia.`,
+    suggestedWorkout: includeWorkout ? {
+      splitName: isCut ? 'Full Body / Metabólico' : 'Treino A • Base',
+      exercises: [
+        { name: 'Agachamento livre ou hack', warmupSets: 1, workingSets: 3, repsRange: '8-10 repetições' },
+        { name: 'Supino inclinado, halter ou máquina', warmupSets: 1, workingSets: 3, repsRange: '8-10 repetições' },
+        { name: 'Puxada frontal, polia', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições' },
+        { name: 'Desenvolvimento, halter ou máquina', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' },
+        { name: 'Mesa flexora ou RDL', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições' }
+      ]
+    } : { splitName: '', exercises: [] }
+  };
+}
+
+export function buildLocalCoachReply(userMsg, profile, nut, visibleSplits) {
+  const q = userMsg.toLowerCase();
+  const prot = nut.goal.protein;
+  const kcal = nut.goal.calories;
+
+  if (q.includes('substitu') || q.includes('frango') || q.includes('carne') || q.includes('peixe') || q.includes('ovo')) {
+    return `Equivalências para 150g de peito de frango grelhado (~46g proteína • 240 kcal):\n\n• 160g de tilápia ou merluza grelhada + 1 col. chá de azeite (~38g prot)\n• 140g de patinho moído ou alcatra limpa (~43g prot)\n• 150g de lombo suíno assado (~42g prot)\n• 4 ovos inteiros + 3 claras mexidas (~36g prot)\n\nPara a meta do ${profile.name} (${prot}g prot/dia), mantenha a porção pesada já pronta.`;
+  }
+
+  if (q.includes('pós-treino') || q.includes('pos-treino') || q.includes('pos treino') || q.includes('pós treino') || q.includes('whey')) {
+    return `Opções práticas de pós-treino para o ${profile.name} bater ${prot}g de proteína:\n\n1. Refeição sólida: 150g de frango ou patinho + 150g de arroz branco ou batata inglesa (~45g prot).\n2. Shake rápido: 1,5 scoop de Whey (35g) + 1 banana + 200ml de leite desnatado (~38g prot).\n3. Lanche proteico: 170g de iogurte natural desnatado + 1 scoop de Whey + 30g de aveia (~33g prot).`;
+  }
+
+  if (q.includes('arroz') || q.includes('carbo') || q.includes('batata') || q.includes('macarr') || q.includes('pão')) {
+    return `Substituições para 100g de arroz branco cozido (~28g carbo • 128 kcal):\n\n• 140g de batata inglesa cozida ou assada\n• 115g de batata-doce cozida\n• 95g de mandioca/aipim cozida\n• 90g de macarrão cozido\n• 2 fatias (50g) de pão de forma tradicional ou integral`;
+  }
+
+  if (q.includes('treino') || q.includes('montar') || q.includes('ficha') || q.includes('divisão') || q.includes('divisao')) {
+    const current = visibleSplits.length > 0 ? visibleSplits.map(s => s.name).join(', ') : 'nenhuma ficha ainda';
+    return `Fichas atuais de ${profile.name}: ${current}.\n\nPara montar sua primeira divisão agora mesmo:\n• Vá na sub-aba "✨ Gerar Plano" aqui em Dieta IA, marque a caixa de sugestão de ficha e clique em Gerar Plano.\n• Ou clique em "+ Ficha" na aba Treinar/Fichas para montar dia a dia conforme vocês forem treinando.`;
+  }
+
+  return `Meta atual de ${profile.name} (${nut.goal.objective}): ${kcal} kcal | ${prot}g Proteína | ${nut.goal.carbs}g Carbo | ${nut.goal.fat}g Gordura.\n\nPode me perguntar sobre montagem de treinos, progressão de carga ou substituições de refeições!`;
+}

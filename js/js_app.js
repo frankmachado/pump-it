@@ -1,0 +1,1847 @@
+import { DEFAULT_DATA } from './data.js';
+import {
+  loadPersistedState,
+  savePersistedState,
+  syncPushFirebase,
+  syncPullFirebase,
+  callGeminiApi,
+  parseAiJson,
+  buildLocalFallbackPlan,
+  buildLocalCoachReply
+} from './services.js';
+
+let { config: appConfig, data: appData } = loadPersistedState();
+let currentTab = 'treinar';
+let selectedChartExercise = '';
+
+let aiLoading = false;
+let lastPhotoAnalysis = null;
+let lastPhotoPreview = null;
+
+let timerState = {
+  active: false,
+  paused: false,
+  remaining: 90,
+  total: 90,
+  exerciseName: '',
+  intervalId: null
+};
+
+let touchStartX = 0;
+let touchStartY = 0;
+
+/* ==================== PERSISTENCE & SYNC ==================== */
+async function saveData(triggerCloud = true) {
+  savePersistedState(appData, appConfig);
+  if (triggerCloud && appConfig.firebaseUrl && appConfig.autoSync) {
+    await pushToFirebase(true);
+  }
+}
+
+function setSyncStatus(mode, text) {
+  const dot = document.getElementById('sync-dot');
+  const label = document.getElementById('sync-text');
+  if (!dot || !label) return;
+  dot.className = 'w-1.5 h-1.5 rounded-full ' + (
+    mode === 'online' ? 'bg-brand' :
+    mode === 'syncing' ? 'bg-amber-400 animate-ping' :
+    mode === 'error' ? 'bg-rose-500' : 'bg-slate-500'
+  );
+  label.textContent = text;
+}
+
+async function pushToFirebase(silent = false) {
+  if (!appConfig.firebaseUrl) return;
+  try {
+    setSyncStatus('syncing', 'Sincronizando...');
+    await syncPushFirebase(appData, appConfig.firebaseUrl);
+    appConfig.lastSyncedAt = new Date().toISOString();
+    savePersistedState(appData, appConfig);
+    setSyncStatus('online', 'Nuvem Ativa');
+    if (!silent) showToast('Dados enviados para a nuvem!', 'success');
+  } catch (e) {
+    setSyncStatus('error', 'Erro na Nuvem');
+    if (!silent) showToast('Falha ao sincronizar com Firebase.', 'error');
+  }
+}
+
+async function pullFromFirebase(silent = false) {
+  if (!appConfig.firebaseUrl) return;
+  try {
+    setSyncStatus('syncing', 'Buscando...');
+    const cloudData = await syncPullFirebase(appConfig.firebaseUrl);
+    if (cloudData && Array.isArray(cloudData.sharedSplits) && cloudData.profiles) {
+      appData = cloudData;
+      savePersistedState(appData, appConfig);
+      renderApp();
+    }
+    setSyncStatus('online', 'Nuvem Ativa');
+    if (!silent) showToast('Dados sincronizados da nuvem!', 'success');
+  } catch (e) {
+    setSyncStatus('error', 'Erro na Nuvem');
+    if (!silent) showToast('Não foi possível conectar ao Firebase.', 'error');
+  }
+}
+
+/* ==================== HELPERS & NAVIGATION ==================== */
+function getProfile() {
+  return appData.profiles[appConfig.activeProfile] || appData.profiles.bakkari;
+}
+
+function getVisibleSplits() {
+  const activeKey = appConfig.activeProfile;
+  return (appData.sharedSplits || []).filter(s => !s.owner || s.owner === 'shared' || s.owner === activeKey);
+}
+
+function getSelectedSplit() {
+  const visible = getVisibleSplits();
+  let split = visible.find(s => s.id === appConfig.selectedSplitId);
+  if (!split && visible.length > 0) {
+    split = visible[0];
+    appConfig.selectedSplitId = split.id;
+  }
+  return split || null;
+}
+
+function escapeHtml(str) {
+  return String(str || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function escapeAttr(str) {
+  return String(str || '').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function showToast(message, type = 'info') {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const el = document.createElement('div');
+  const borderClass = type === 'success' ? 'border-brand/50 text-brand' :
+                      type === 'error' ? 'border-rose-500/50 text-rose-300' :
+                      'border-white/10 text-slate-100';
+  el.className = `bg-surface-900/95 backdrop-blur-xl border ${borderClass} px-4 py-2.5 rounded-full text-xs font-bold text-center shadow-2xl fade-in`;
+  el.textContent = message;
+  container.appendChild(el);
+  setTimeout(() => {
+    el.style.opacity = '0';
+    el.style.transition = 'opacity 0.2s';
+    setTimeout(() => el.remove(), 220);
+  }, 2400);
+}
+
+function openModal(html) {
+  const backdrop = document.getElementById('modal-backdrop');
+  const content = document.getElementById('modal-content');
+  if (!backdrop || !content) return;
+  content.innerHTML = html;
+  backdrop.classList.remove('hidden');
+}
+
+function closeModal() {
+  const backdrop = document.getElementById('modal-backdrop');
+  if (backdrop) backdrop.classList.add('hidden');
+}
+
+function switchProfile(profileKey) {
+  if (appConfig.activeProfile === profileKey) return;
+  appConfig.activeProfile = profileKey;
+  appConfig.activeExerciseIndex = 0;
+  lastPhotoAnalysis = null;
+  lastPhotoPreview = null;
+  savePersistedState(appData, appConfig);
+  renderApp();
+  showToast(`Perfil ativo: ${getProfile().name}`, 'info');
+}
+
+function setTab(tab) {
+  currentTab = tab;
+  renderApp();
+}
+
+function updateHeaderAndNavUI() {
+  const isBakkari = appConfig.activeProfile === 'bakkari';
+  const btnB = document.getElementById('btn-profile-bakkari');
+  const btnR = document.getElementById('btn-profile-raissa');
+
+  if (btnB && btnR) {
+    btnB.className = `px-4 py-1.5 rounded-full text-xs font-extrabold transition-all min-h-[34px] flex items-center gap-1.5 ${
+      isBakkari ? 'bg-brand text-slate-950 shadow-md shadow-emerald-500/20' : 'text-slate-400 hover:text-white'
+    }`;
+    btnR.className = `px-4 py-1.5 rounded-full text-xs font-extrabold transition-all min-h-[34px] flex items-center gap-1.5 ${
+      !isBakkari ? 'bg-brand text-slate-950 shadow-md shadow-emerald-500/20' : 'text-slate-400 hover:text-white'
+    }`;
+  }
+
+  document.querySelectorAll('.nav-btn').forEach(btn => {
+    const isActive = btn.id === `nav-${currentTab}`;
+    btn.className = `nav-btn flex flex-col items-center justify-center py-1.5 rounded-2xl min-h-[52px] transition-all ${
+      isActive ? 'bg-brand/15 text-brand' : 'text-slate-400 hover:text-slate-200'
+    }`;
+  });
+}
+
+/* ==================== REST TIMER ==================== */
+function playBeepNotification() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [0, 0.22].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = idx === 0 ? 660 : 880;
+      gain.gain.setValueAtTime(0.18, ctx.currentTime + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + offset);
+      osc.stop(ctx.currentTime + offset + 0.19);
+    });
+  } catch (e) {}
+}
+
+function formatSeconds(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function startRestTimer(seconds, exerciseName = 'Descanso') {
+  stopTimer(true);
+  const total = Math.max(10, Number(seconds) || appConfig.defaultRestSeconds || 90);
+  timerState = { active: true, paused: false, remaining: total, total, exerciseName, intervalId: null };
+
+  const wrapper = document.getElementById('floating-timer');
+  const card = document.getElementById('floating-timer-card');
+  const label = document.getElementById('timer-status-label');
+  const dot = document.getElementById('timer-pulse-dot');
+  if (wrapper) wrapper.classList.remove('hidden');
+  if (card) card.classList.remove('border-emerald-400');
+  if (label) label.textContent = 'Descanso';
+  if (dot) dot.classList.remove('hidden');
+
+  updateTimerDisplay();
+  timerState.intervalId = setInterval(() => {
+    if (timerState.paused) return;
+    timerState.remaining -= 1;
+    if (timerState.remaining <= 0) {
+      timerState.remaining = 0;
+      updateTimerDisplay();
+      clearInterval(timerState.intervalId);
+      timerState.intervalId = null;
+      if (label) label.textContent = 'Hora da próxima série!';
+      if (dot) dot.classList.add('hidden');
+      if (card) card.classList.add('border-emerald-400');
+      playBeepNotification();
+      if (navigator.vibrate) navigator.vibrate([200, 100, 200]);
+    } else {
+      updateTimerDisplay();
+    }
+  }, 1000);
+}
+
+function updateTimerDisplay() {
+  const display = document.getElementById('timer-display');
+  const nameEl = document.getElementById('timer-exercise-name');
+  const bar = document.getElementById('timer-progress-bar');
+  const pauseIcon = document.getElementById('icon-timer-pause');
+  const playIcon = document.getElementById('icon-timer-play');
+
+  if (display) display.textContent = formatSeconds(timerState.remaining);
+  if (nameEl) nameEl.textContent = timerState.exerciseName;
+  if (bar) {
+    const pct = timerState.total > 0 ? Math.max(0, Math.min(100, (timerState.remaining / timerState.total) * 100)) : 0;
+    bar.style.width = `${pct}%`;
+  }
+  if (pauseIcon && playIcon) {
+    pauseIcon.classList.toggle('hidden', timerState.paused);
+    playIcon.classList.toggle('hidden', !timerState.paused);
+  }
+}
+
+function adjustTimer(delta) {
+  if (!timerState.active) return;
+  timerState.remaining = Math.max(5, timerState.remaining + delta);
+  if (timerState.remaining > timerState.total) timerState.total = timerState.remaining;
+  updateTimerDisplay();
+}
+
+function toggleTimerPause() {
+  if (!timerState.active) return;
+  timerState.paused = !timerState.paused;
+  updateTimerDisplay();
+}
+
+function stopTimer(keepVisible = false) {
+  if (timerState.intervalId) {
+    clearInterval(timerState.intervalId);
+    timerState.intervalId = null;
+  }
+  timerState.active = false;
+  timerState.paused = false;
+  if (!keepVisible) {
+    const wrapper = document.getElementById('floating-timer');
+    if (wrapper) wrapper.classList.add('hidden');
+  }
+}
+
+/* ==================== VIDEO PLAYER ==================== */
+function extractYouTubeId(url) {
+  if (!url) return null;
+  const match = url.match(/(?:youtube\.com\/watch\?v=|youtu\.be\/|youtube\.com\/embed\/|youtube\.com\/shorts\/)([a-zA-Z0-9_-]{11})/);
+  return match ? match[1] : null;
+}
+
+function openExerciseVideoModal(exerciseId) {
+  const split = getSelectedSplit();
+  if (!split) return;
+  const ex = split.exercises.find(e => e.id === exerciseId);
+  if (!ex) return;
+
+  const url = (ex.videoUrl || '').trim();
+  const ytId = extractYouTubeId(url);
+
+  let mediaHtml = '';
+  if (ytId) {
+    mediaHtml = `
+      <div class="aspect-video w-full rounded-2xl overflow-hidden bg-black border subtle-border mb-4">
+        <iframe class="w-full h-full" src="https://www.youtube.com/embed/${ytId}?autoplay=1&rel=0" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen></iframe>
+      </div>
+    `;
+  } else if (url) {
+    mediaHtml = `
+      <div class="bg-surface-950 border subtle-border rounded-2xl p-5 text-center mb-4">
+        <p class="text-xs text-slate-300 mb-3">Link externo cadastrado para este exercício:</p>
+        <a href="${escapeAttr(url)}" target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-2 px-5 py-3 rounded-full bg-brand text-slate-950 font-extrabold text-xs">
+          Abrir Vídeo Externo ↗
+        </a>
+      </div>
+    `;
+  } else {
+    mediaHtml = `
+      <div class="bg-surface-950 border subtle-border rounded-2xl p-5 text-center mb-4">
+        <p class="text-xs text-slate-400 mb-3">Nenhum link de vídeo cadastrado ainda para <strong class="text-white">${escapeHtml(ex.name)}</strong>.</p>
+        <button onclick="closeModal(); openExerciseFormModal('${split.id}', '${ex.id}')" class="px-4 py-2.5 rounded-full bg-surface-850 text-brand text-xs font-extrabold">
+          + Adicionar Link YouTube / TikTok
+        </button>
+      </div>
+    `;
+  }
+
+  openModal(`
+    <div class="flex items-center justify-between mb-3">
+      <div>
+        <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Execução do Movimento</span>
+        <h3 class="font-display text-lg font-black text-white">${escapeHtml(ex.name)}</h3>
+      </div>
+      <button onclick="closeModal()" class="p-2 rounded-full bg-surface-850 text-slate-400 hover:text-white">✕</button>
+    </div>
+    ${mediaHtml}
+    ${ex.notes ? `<p class="text-xs text-slate-300 bg-surface-950/80 rounded-2xl p-3 border subtle-border">📝 ${escapeHtml(ex.notes)}</p>` : ''}
+  `);
+}
+
+/* ==================== TAB 1: TREINAR ==================== */
+function selectSplit(splitId) {
+  appConfig.selectedSplitId = splitId;
+  appConfig.activeExerciseIndex = 0;
+  savePersistedState(appData, appConfig);
+  renderApp();
+}
+
+function setWorkoutViewMode(mode) {
+  appConfig.workoutViewMode = mode;
+  savePersistedState(appData, appConfig);
+  renderApp();
+}
+
+function navigateExerciseCard(delta) {
+  const split = getSelectedSplit();
+  if (!split || split.exercises.length === 0) return;
+  const total = split.exercises.length;
+  appConfig.activeExerciseIndex = (appConfig.activeExerciseIndex + delta + total) % total;
+  savePersistedState(appData, appConfig);
+  renderApp();
+}
+
+function goToExerciseCard(index) {
+  appConfig.activeExerciseIndex = index;
+  appConfig.workoutViewMode = 'card';
+  savePersistedState(appData, appConfig);
+  renderApp();
+}
+
+function ensureActiveSession(split) {
+  const profile = getProfile();
+  if (profile.activeSession && profile.activeSession.splitId === split.id) {
+    return profile.activeSession;
+  }
+
+  const exercisesState = {};
+  split.exercises.forEach(ex => {
+    const ref = profile.refs[ex.name] || { weight: 10, reps: 10 };
+    const warmups = Array.from({ length: ex.warmupSets || 0 }, (_, idx) => ({
+      label: `Aq. ${idx + 1}`,
+      weight: Math.max(0, Math.round((ref.weight || 10) * 0.5)),
+      reps: ref.reps || 10,
+      done: false
+    }));
+    const workings = Array.from({ length: ex.workingSets || 3 }, (_, idx) => ({
+      label: `Série ${idx + 1}`,
+      weight: ref.weight || 10,
+      reps: ref.reps || 10,
+      done: false
+    }));
+    exercisesState[ex.id] = { warmups, workings };
+  });
+
+  profile.activeSession = {
+    splitId: split.id,
+    splitName: split.name,
+    startedAt: Date.now(),
+    exercises: exercisesState
+  };
+  savePersistedState(appData, appConfig);
+  return profile.activeSession;
+}
+
+function startWorkoutSession() {
+  const split = getSelectedSplit();
+  if (!split) return;
+  ensureActiveSession(split);
+  saveData(true);
+  renderApp();
+  showToast(`Treino ${split.name} iniciado!`, 'success');
+}
+
+function updateSetField(exId, type, idx, field, rawVal) {
+  const split = getSelectedSplit();
+  if (!split) return;
+  const session = ensureActiveSession(split);
+  const list = session.exercises[exId]?.[type];
+  if (!list || !list[idx] || list[idx].done) return;
+
+  const num = parseFloat(rawVal);
+  list[idx][field] = isNaN(num) ? 0 : Math.max(0, num);
+
+  const ex = split.exercises.find(e => e.id === exId);
+  if (ex && type === 'workings') {
+    const profile = getProfile();
+    profile.refs[ex.name] = { weight: list[idx].weight, reps: list[idx].reps };
+  }
+  saveData(false);
+}
+
+function toggleSetDone(exId, type, idx) {
+  const split = getSelectedSplit();
+  if (!split) return;
+  const session = ensureActiveSession(split);
+  const list = session.exercises[exId]?.[type];
+  if (!list || !list[idx]) return;
+
+  if (list[idx].done) {
+    showToast('Série concluída e travada.', 'info');
+    return;
+  }
+
+  list[idx].done = true;
+  const ex = split.exercises.find(e => e.id === exId);
+  if (ex) {
+    const profile = getProfile();
+    if (type === 'workings') {
+      profile.refs[ex.name] = { weight: list[idx].weight, reps: list[idx].reps };
+    }
+    const restSeconds = type === 'warmups' ? Math.min(60, ex.rest || 60) : (ex.rest || appConfig.defaultRestSeconds || 90);
+    startRestTimer(restSeconds, `${ex.name} • ${list[idx].label}`);
+  }
+
+  saveData(true);
+  renderApp();
+}
+
+function finishWorkoutSession() {
+  const split = getSelectedSplit();
+  const profile = getProfile();
+  if (!split || !profile.activeSession) return;
+
+  const session = profile.activeSession;
+  const durationMin = Math.max(1, Math.round((Date.now() - session.startedAt) / 60000));
+  const today = new Date().toISOString().slice(0, 10);
+
+  let totalWorkingDone = 0;
+  let totalVolume = 0;
+  const progressItems = [];
+
+  split.exercises.forEach(ex => {
+    const exState = session.exercises[ex.id];
+    if (!exState) return;
+    const doneWorkings = (exState.workings || []).filter(s => s.done);
+    if (doneWorkings.length === 0) return;
+
+    totalWorkingDone += doneWorkings.length;
+    doneWorkings.forEach(s => {
+      totalVolume += (Number(s.weight) || 0) * (Number(s.reps) || 0);
+    });
+
+    const bestSet = doneWorkings.reduce((best, cur) => {
+      if ((cur.weight || 0) > (best.weight || 0)) return cur;
+      if ((cur.weight || 0) === (best.weight || 0) && (cur.reps || 0) > (best.reps || 0)) return cur;
+      return best;
+    }, doneWorkings[0]);
+
+    const prevLogs = profile.logs[ex.name] || [];
+    const lastEntry = prevLogs.length > 0 ? prevLogs[prevLogs.length - 1] : null;
+
+    let badge = 'Registrado';
+    if (lastEntry) {
+      const diffW = bestSet.weight - lastEntry.weight;
+      const diffR = bestSet.reps - lastEntry.reps;
+      if (diffW > 0) badge = `+${diffW}kg`;
+      else if (diffW === 0 && diffR > 0) badge = `+${diffR} reps`;
+      else badge = 'Mantido';
+    } else {
+      badge = 'Nova marca';
+    }
+
+    profile.refs[ex.name] = { weight: bestSet.weight, reps: bestSet.reps };
+    if (!profile.logs[ex.name]) profile.logs[ex.name] = [];
+    profile.logs[ex.name].push({ date: today, weight: bestSet.weight, reps: bestSet.reps });
+
+    progressItems.push({ name: ex.name, weight: bestSet.weight, reps: bestSet.reps, badge });
+  });
+
+  profile.activeSession = null;
+  appConfig.activeExerciseIndex = 0;
+  stopTimer();
+  saveData(true);
+  renderApp();
+
+  const itemsHtml = progressItems.length > 0
+    ? progressItems.map(item => `
+        <div class="flex items-center justify-between py-2 border-b subtle-border last:border-b-0">
+          <div class="min-w-0 pr-2">
+            <p class="text-xs font-bold text-white truncate">${escapeHtml(item.name)}</p>
+            <p class="text-[11px] text-slate-400">${item.weight}kg • ${item.reps} reps</p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full text-[11px] font-extrabold ${
+            item.badge.startsWith('+') || item.badge === 'Nova marca' ? 'bg-brand/15 text-brand' : 'bg-surface-850 text-slate-300'
+          }">${item.badge}</span>
+        </div>
+      `).join('')
+    : '<p class="text-xs text-slate-400 py-3">Nenhuma série válida marcada nesta sessão.</p>';
+
+  openModal(`
+    <div class="text-center mb-4">
+      <div class="w-12 h-12 rounded-2xl bg-brand/15 text-brand flex items-center justify-center text-2xl mx-auto mb-2">🏆</div>
+      <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Sessão Finalizada • ${profile.name}</span>
+      <h3 class="font-display text-xl font-black text-white">${escapeHtml(split.name)} Concluído</h3>
+    </div>
+
+    <div class="grid grid-cols-3 gap-2 mb-4 text-center">
+      <div class="bg-surface-950 border subtle-border rounded-2xl p-2.5">
+        <span class="block text-[10px] text-slate-400">Duração</span>
+        <span class="font-display text-sm font-black text-white">${durationMin} min</span>
+      </div>
+      <div class="bg-surface-950 border subtle-border rounded-2xl p-2.5">
+        <span class="block text-[10px] text-slate-400">Séries Válidas</span>
+        <span class="font-display text-sm font-black text-brand">${totalWorkingDone}</span>
+      </div>
+      <div class="bg-surface-950 border subtle-border rounded-2xl p-2.5">
+        <span class="block text-[10px] text-slate-400">Volume Total</span>
+        <span class="font-display text-sm font-black text-white">${Math.round(totalVolume)} kg</span>
+      </div>
+    </div>
+
+    <div class="bg-surface-950/80 border subtle-border rounded-2xl p-3 mb-4 max-h-56 overflow-y-auto">
+      <h4 class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Resumo & Progressos</h4>
+      ${itemsHtml}
+    </div>
+
+    <button onclick="closeModal()" class="w-full py-3.5 rounded-full bg-brand text-slate-950 font-display font-black text-xs">
+      Concluir e Fechar
+    </button>
+  `);
+}
+
+function renderTreinarView() {
+  const profile = getProfile();
+  const visibleSplits = getVisibleSplits();
+  const split = getSelectedSplit();
+
+  if (!split) {
+    return `
+      <div class="glass-card rounded-3xl p-6 text-center space-y-3 mt-2">
+        <div class="w-14 h-14 rounded-2xl bg-brand/15 text-brand flex items-center justify-center text-2xl mx-auto">💪</div>
+        <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Perfil: ${profile.name}</span>
+        <h2 class="font-display text-xl font-black text-white">Nenhuma ficha montada ainda</h2>
+        <p class="text-xs text-slate-400 max-w-xs mx-auto leading-relaxed">
+          Vocês podem montar o treino aos poucos conforme os dias forem passando, criando uma ficha manual ou gerando pelo Coach IA.
+        </p>
+        <div class="flex flex-col sm:flex-row gap-2 pt-2 justify-center">
+          <button onclick="openSplitFormModal()" class="px-5 py-3 rounded-full bg-brand text-slate-950 font-extrabold text-xs shadow-lg shadow-emerald-500/20">
+            + Criar Primeira Ficha
+          </button>
+          <button onclick="setTab('dieta'); setDietaSubTab('plano')" class="px-5 py-3 rounded-full bg-surface-850 text-brand font-extrabold text-xs border subtle-border">
+            ✨ Montar com Coach IA
+          </button>
+        </div>
+      </div>
+    `;
+  }
+
+  const splitPillsHtml = visibleSplits.map(s => {
+    const isSelected = s.id === split.id;
+    const isIndividual = s.owner && s.owner !== 'shared';
+    return `
+      <button
+        onclick="selectSplit('${s.id}')"
+        class="shrink-0 px-4 py-2 rounded-full text-xs font-extrabold transition-all border flex items-center gap-1.5 ${
+          isSelected
+            ? 'bg-brand text-slate-950 border-brand shadow-md shadow-emerald-500/20'
+            : 'bg-surface-900 text-slate-300 subtle-border hover:text-white'
+        }"
+      >
+        <span>${escapeHtml(s.name)}</span>
+        ${isIndividual ? `<span class="text-[9px] px-1.5 py-0.5 rounded-full ${isSelected ? 'bg-slate-950/20 text-slate-950' : 'bg-brand/15 text-brand'}">IA</span>` : ''}
+      </button>
+    `;
+  }).join('');
+
+  const hasActiveSession = profile.activeSession && profile.activeSession.splitId === split.id;
+  const session = hasActiveSession ? profile.activeSession : null;
+  const totalEx = split.exercises.length;
+  const safeIdx = totalEx > 0 ? Math.min(appConfig.activeExerciseIndex || 0, totalEx - 1) : 0;
+  appConfig.activeExerciseIndex = safeIdx;
+
+  let bodyHtml = '';
+
+  if (totalEx === 0) {
+    bodyHtml = `
+      <div class="glass-card rounded-3xl p-6 text-center">
+        <p class="text-xs text-slate-400 mb-3">A ficha <strong class="text-white">${escapeHtml(split.name)}</strong> ainda está vazia.</p>
+        <button onclick="openExerciseFormModal('${split.id}')" class="px-5 py-3 rounded-full bg-brand text-slate-950 font-extrabold text-xs">+ Adicionar Primeiro Exercício</button>
+      </div>
+    `;
+  } else if (appConfig.workoutViewMode === 'list') {
+    bodyHtml = `
+      <div class="space-y-2.5">
+        ${split.exercises.map((ex, idx) => {
+          const ref = profile.refs[ex.name] || { weight: 10, reps: 10 };
+          const exSess = session?.exercises?.[ex.id];
+          const doneCount = exSess ? (exSess.workings || []).filter(w => w.done).length : 0;
+          const isAllDone = doneCount >= (ex.workingSets || 1);
+          return `
+            <div onclick="goToExerciseCard(${idx})" class="glass-card rounded-2xl p-3.5 flex items-center justify-between gap-3 cursor-pointer hover:border-brand/40 transition-all">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <span class="text-[11px] font-black ${isAllDone ? 'text-brand' : 'text-slate-500'}">${idx + 1}.</span>
+                  <h4 class="text-sm font-extrabold text-white truncate">${escapeHtml(ex.name)}</h4>
+                  <button type="button" onclick="event.stopPropagation(); openExerciseVideoModal('${ex.id}')" class="w-6 h-6 rounded-full bg-brand/15 text-brand flex items-center justify-center shrink-0 text-[10px]">▶</button>
+                </div>
+                <div class="flex items-center gap-3 mt-1 text-[11px] text-slate-400">
+                  ${ex.warmupSets > 0 ? `<span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>${ex.warmupSets}</span>` : ''}
+                  <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-brand"></span>${ex.workingSets}</span>
+                  <span>${escapeHtml(ex.repsRange)}</span>
+                </div>
+              </div>
+              <div class="shrink-0 px-3 py-1.5 rounded-full bg-brand/15 text-brand text-xs font-extrabold">
+                ${ref.weight}kg · ${ref.reps} reps
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `;
+  } else {
+    const ex = split.exercises[safeIdx];
+    const ref = profile.refs[ex.name] || { weight: 10, reps: 10 };
+    const exState = session?.exercises?.[ex.id] || {
+      warmups: Array.from({ length: ex.warmupSets || 0 }, (_, i) => ({
+        label: `Aq. ${i + 1}`,
+        weight: Math.max(0, Math.round((ref.weight || 10) * 0.5)),
+        reps: ref.reps || 10,
+        done: false
+      })),
+      workings: Array.from({ length: ex.workingSets || 3 }, (_, i) => ({
+        label: `Série ${i + 1}`,
+        weight: ref.weight || 10,
+        reps: ref.reps || 10,
+        done: false
+      }))
+    };
+
+    const renderSetRow = (setObj, type, idx) => {
+      const isWarmup = type === 'warmups';
+      const locked = !!setObj.done;
+      return `
+        <div class="flex items-center gap-2 bg-surface-950/80 border ${locked ? 'border-brand/30 opacity-80' : 'subtle-border'} rounded-2xl px-3 py-2">
+          <div class="flex items-center gap-1.5 w-20 shrink-0">
+            <span class="w-2 h-2 rounded-full ${isWarmup ? 'bg-rose-500' : 'bg-brand'}"></span>
+            <span class="text-xs font-extrabold ${isWarmup ? 'text-rose-300' : 'text-slate-200'}">${setObj.label}</span>
+          </div>
+
+          <div class="flex-1 flex items-center bg-surface-900 rounded-xl px-2.5 py-1.5 border subtle-border">
+            <input
+              type="number"
+              step="0.5"
+              value="${setObj.weight}"
+              ${locked ? 'disabled' : ''}
+              onchange="updateSetField('${ex.id}', '${type}', ${idx}, 'weight', this.value)"
+              class="w-full bg-transparent text-xs font-black text-white outline-none disabled:text-slate-400"
+            />
+            <span class="text-[10px] font-bold text-slate-500 ml-1">kg</span>
+          </div>
+
+          <div class="flex-1 flex items-center bg-surface-900 rounded-xl px-2.5 py-1.5 border subtle-border">
+            <input
+              type="number"
+              value="${setObj.reps}"
+              ${locked ? 'disabled' : ''}
+              onchange="updateSetField('${ex.id}', '${type}', ${idx}, 'reps', this.value)"
+              class="w-full bg-transparent text-xs font-black text-white outline-none disabled:text-slate-400"
+            />
+            <span class="text-[10px] font-bold text-slate-500 ml-1">reps</span>
+          </div>
+
+          <button
+            type="button"
+            onclick="toggleSetDone('${ex.id}', '${type}', ${idx})"
+            ${locked ? 'disabled' : ''}
+            class="w-10 h-9 rounded-xl flex items-center justify-center font-black text-xs transition-all shrink-0 ${
+              locked
+                ? 'bg-brand text-slate-950 cursor-not-allowed'
+                : 'bg-surface-850 hover:bg-brand/20 text-slate-300 hover:text-brand border subtle-border'
+            }"
+          >
+            ✓
+          </button>
+        </div>
+      `;
+    };
+
+    bodyHtml = `
+      <div
+        ontouchstart="handleCardTouchStart(event)"
+        ontouchend="handleCardTouchEnd(event)"
+        class="glass-card rounded-3xl p-4 fade-in touch-pan-y"
+      >
+        <div class="flex items-center justify-between gap-2 pb-3 mb-3 border-b subtle-border">
+          <button onclick="navigateExerciseCard(-1)" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
+
+          <div class="text-center min-w-0 flex-1">
+            <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Exercício ${safeIdx + 1} de ${totalEx}</span>
+            <div class="flex items-center justify-center gap-1.5 mt-0.5">
+              <h3 class="font-display text-base font-black text-white truncate">${escapeHtml(ex.name)}</h3>
+              <button type="button" onclick="openExerciseVideoModal('${ex.id}')" class="w-6 h-6 rounded-full bg-brand/15 text-brand flex items-center justify-center shrink-0 text-[10px]">▶</button>
+            </div>
+          </div>
+
+          <button onclick="navigateExerciseCard(1)" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">→</button>
+        </div>
+
+        <div class="flex items-center justify-between gap-2 mb-3">
+          <div class="flex items-center gap-2.5 text-[11px] text-slate-400">
+            ${ex.warmupSets > 0 ? `<span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-rose-500"></span>${ex.warmupSets} aq.</span>` : ''}
+            <span class="flex items-center gap-1"><span class="w-2 h-2 rounded-full bg-brand"></span>${ex.workingSets} válidas</span>
+            <span>• ${escapeHtml(ex.repsRange)}</span>
+          </div>
+          <span class="px-3 py-1 rounded-full bg-brand/15 text-brand text-xs font-extrabold">
+            ${ref.weight}kg · ${ref.reps} reps
+          </span>
+        </div>
+
+        <div class="space-y-2">
+          ${exState.warmups.map((s, i) => renderSetRow(s, 'warmups', i)).join('')}
+          ${exState.workings.map((s, i) => renderSetRow(s, 'workings', i)).join('')}
+        </div>
+
+        <div class="flex items-center justify-between gap-2 mt-4 pt-3 border-t subtle-border">
+          <button type="button" onclick="startRestTimer(${ex.rest || 90}, '${escapeAttr(ex.name)}')" class="px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-brand text-xs font-bold">
+            ⏱ Descanso (${ex.rest || 90}s)
+          </button>
+
+          <div class="flex items-center gap-1.5">
+            <button type="button" onclick="navigateExerciseCard(-1)" class="px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-xs font-bold text-slate-300">← Anterior</button>
+            <button type="button" onclick="navigateExerciseCard(1)" class="px-3.5 py-2 rounded-full bg-brand/15 hover:bg-brand/25 text-xs font-extrabold text-brand">Próximo →</button>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-2">
+      ${splitPillsHtml}
+      <button onclick="openSplitFormModal()" class="shrink-0 px-3.5 py-2 rounded-full bg-surface-900 border subtle-border text-xs font-bold text-brand hover:bg-surface-850">
+        + Ficha
+      </button>
+    </div>
+
+    <div class="flex items-center justify-between gap-2 mb-3">
+      <div>
+        <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Perfil: ${profile.name} ${split.owner && split.owner !== 'shared' ? '• Ficha Individual' : ''}</span>
+        <h2 class="font-display text-2xl font-black text-white leading-tight">${escapeHtml(split.name)}</h2>
+      </div>
+
+      ${totalEx > 0 ? `
+        <div class="flex items-center bg-surface-900 p-1 rounded-full border subtle-border">
+          <button onclick="setWorkoutViewMode('card')" class="px-3 py-1 rounded-full text-[11px] font-extrabold transition-all ${appConfig.workoutViewMode !== 'list' ? 'bg-brand text-slate-950' : 'text-slate-400'}">Cards</button>
+          <button onclick="setWorkoutViewMode('list')" class="px-3 py-1 rounded-full text-[11px] font-extrabold transition-all ${appConfig.workoutViewMode === 'list' ? 'bg-brand text-slate-950' : 'text-slate-400'}">Lista</button>
+        </div>
+      ` : ''}
+    </div>
+
+    ${bodyHtml}
+
+    ${totalEx > 0 ? `
+      <div class="mt-4">
+        ${hasActiveSession ? `
+          <button onclick="finishWorkoutSession()" class="w-full py-4 rounded-full bg-gradient-to-r from-brand to-emerald-400 hover:brightness-105 text-slate-950 font-display font-black text-sm shadow-lg shadow-emerald-500/20">
+            ■ Finalizar Treino e Ver Progresso
+          </button>
+        ` : `
+          <button onclick="startWorkoutSession()" class="w-full py-4 rounded-full bg-brand hover:bg-brand-hover text-slate-950 font-display font-black text-sm shadow-lg shadow-emerald-500/20">
+            ▶ Iniciar Treino (${escapeHtml(split.name)})
+          </button>
+        `}
+      </div>
+    ` : ''}
+  `;
+}
+
+/* ==================== TAB 2: FICHAS ==================== */
+function openSplitFormModal(splitId = null) {
+  const existing = splitId ? appData.sharedSplits.find(s => s.id === splitId) : null;
+  const profile = getProfile();
+  const currentOwner = existing ? (existing.owner || 'shared') : 'shared';
+  openModal(`
+    <div class="flex items-center justify-between mb-4">
+      <h3 class="font-display text-lg font-black text-white">${existing ? 'Editar Ficha' : 'Nova Ficha de Treino'}</h3>
+      <button onclick="closeModal()" class="p-2 rounded-full bg-surface-850 text-slate-400">✕</button>
+    </div>
+    <form onsubmit="saveSplitForm(event, '${existing ? existing.id : ''}')" class="space-y-3">
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Nome da Divisão / Ficha</label>
+        <input type="text" id="split-form-name" required value="${existing ? escapeAttr(existing.name) : ''}" placeholder="Ex: Treino A, Push, Leg 1..." class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs font-bold text-white outline-none" />
+      </div>
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Visibilidade da Ficha</label>
+        <select id="split-form-owner" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs font-bold text-white outline-none">
+          <option value="shared" ${currentOwner === 'shared' ? 'selected' : ''}>Compartilhada (Bakkari & Raíssa)</option>
+          <option value="${appConfig.activeProfile}" ${currentOwner === appConfig.activeProfile ? 'selected' : ''}>Somente ${profile.name}</option>
+        </select>
+      </div>
+      <button type="submit" class="w-full py-3.5 rounded-full bg-brand text-slate-950 font-extrabold text-xs">
+        Salvar Ficha
+      </button>
+    </form>
+  `);
+}
+
+function saveSplitForm(event, splitId) {
+  event.preventDefault();
+  const name = document.getElementById('split-form-name').value.trim();
+  const owner = document.getElementById('split-form-owner')?.value || 'shared';
+  if (!name) return;
+
+  if (splitId) {
+    const split = appData.sharedSplits.find(s => s.id === splitId);
+    if (split) {
+      split.name = name;
+      split.owner = owner;
+    }
+  } else {
+    const newSplit = { id: 'split_' + Date.now(), name, owner, exercises: [] };
+    appData.sharedSplits.push(newSplit);
+    appConfig.selectedSplitId = newSplit.id;
+  }
+  saveData(true);
+  closeModal();
+  renderApp();
+  showToast('Ficha salva!', 'success');
+}
+
+function deleteSplit(splitId) {
+  appData.sharedSplits = appData.sharedSplits.filter(s => s.id !== splitId);
+  if (appConfig.selectedSplitId === splitId) {
+    const nextVisible = getVisibleSplits();
+    appConfig.selectedSplitId = nextVisible[0]?.id || '';
+  }
+  saveData(true);
+  renderApp();
+  showToast('Ficha removida.', 'info');
+}
+
+function openExerciseFormModal(splitId, exId = null) {
+  const split = appData.sharedSplits.find(s => s.id === splitId);
+  if (!split) return;
+  const ex = exId ? split.exercises.find(e => e.id === exId) : null;
+
+  openModal(`
+    <div class="flex items-center justify-between mb-4">
+      <h3 class="font-display text-lg font-black text-white">${ex ? 'Editar Exercício' : 'Novo Exercício'}</h3>
+      <button onclick="closeModal()" class="p-2 rounded-full bg-surface-850 text-slate-400">✕</button>
+    </div>
+    <form onsubmit="saveExerciseForm(event, '${splitId}', '${ex ? ex.id : ''}')" class="space-y-3">
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Nome do Exercício</label>
+        <input type="text" id="ex-form-name" required value="${ex ? escapeAttr(ex.name) : ''}" placeholder="Ex: Supino inclinado, máquina" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs font-bold text-white outline-none" />
+      </div>
+
+      <div class="grid grid-cols-3 gap-2">
+        <div>
+          <label class="block text-[11px] font-bold text-rose-300 mb-1">Aquecimento</label>
+          <input type="number" id="ex-form-warmup" min="0" max="5" value="${ex ? ex.warmupSets : 1}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-brand mb-1">Séries Válidas</label>
+          <input type="number" id="ex-form-working" min="1" max="8" value="${ex ? ex.workingSets : 3}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
+        </div>
+        <div>
+          <label class="block text-[11px] font-bold text-slate-300 mb-1">Descanso (s)</label>
+          <input type="number" id="ex-form-rest" min="15" max="300" step="5" value="${ex ? ex.rest : 90}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
+        </div>
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Faixa de Repetições</label>
+        <input type="text" id="ex-form-reps" value="${ex ? escapeAttr(ex.repsRange) : '6-10 repetições'}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Link Vídeo (YouTube / Shorts / TikTok)</label>
+        <input type="url" id="ex-form-video" value="${ex ? escapeAttr(ex.videoUrl || '') : ''}" placeholder="https://youtube.com/shorts/..." class="w-full bg-surface-950 border border-white/10 rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Observações (opcional)</label>
+        <input type="text" id="ex-form-notes" value="${ex ? escapeAttr(ex.notes || '') : ''}" placeholder="Ex: Segurar 2s no pico de contração" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+      </div>
+
+      <button type="submit" class="w-full py-3.5 rounded-full bg-brand text-slate-950 font-extrabold text-xs">
+        Salvar Exercício
+      </button>
+    </form>
+  `);
+}
+
+function saveExerciseForm(event, splitId, exId) {
+  event.preventDefault();
+  const split = appData.sharedSplits.find(s => s.id === splitId);
+  if (!split) return;
+
+  const payload = {
+    id: exId || ('ex_' + Date.now()),
+    name: document.getElementById('ex-form-name').value.trim(),
+    warmupSets: Math.max(0, parseInt(document.getElementById('ex-form-warmup').value, 10) || 0),
+    workingSets: Math.max(1, parseInt(document.getElementById('ex-form-working').value, 10) || 3),
+    rest: Math.max(15, parseInt(document.getElementById('ex-form-rest').value, 10) || 90),
+    repsRange: document.getElementById('ex-form-reps').value.trim() || '6-10 repetições',
+    videoUrl: document.getElementById('ex-form-video').value.trim(),
+    notes: document.getElementById('ex-form-notes').value.trim()
+  };
+
+  if (exId) {
+    const idx = split.exercises.findIndex(e => e.id === exId);
+    if (idx >= 0) split.exercises[idx] = payload;
+  } else {
+    split.exercises.push(payload);
+  }
+
+  saveData(true);
+  closeModal();
+  renderApp();
+  showToast('Exercício salvo na ficha!', 'success');
+}
+
+function deleteExercise(splitId, exId) {
+  const split = appData.sharedSplits.find(s => s.id === splitId);
+  if (!split) return;
+  split.exercises = split.exercises.filter(e => e.id !== exId);
+  saveData(true);
+  renderApp();
+  showToast('Exercício removido.', 'info');
+}
+
+function renderFichasView() {
+  const profile = getProfile();
+  const visibleSplits = getVisibleSplits();
+  return `
+    <div class="flex items-center justify-between gap-2 mb-4">
+      <div>
+        <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Fichas Ativas • ${profile.name}</span>
+        <h2 class="font-display text-2xl font-black text-white">Fichas de Treino</h2>
+      </div>
+      <button onclick="openSplitFormModal()" class="px-4 py-2.5 rounded-full bg-brand text-slate-950 font-extrabold text-xs">
+        + Nova Ficha
+      </button>
+    </div>
+
+    ${visibleSplits.length === 0 ? `
+      <div class="glass-card rounded-3xl p-6 text-center space-y-3">
+        <p class="text-xs text-slate-400">Nenhuma ficha cadastrada para ${profile.name} ainda.</p>
+        <div class="flex flex-wrap gap-2 justify-center">
+          <button onclick="openSplitFormModal()" class="px-4 py-2.5 rounded-full bg-brand text-slate-950 font-extrabold text-xs">+ Criar Manualmente</button>
+          <button onclick="setTab('dieta'); setDietaSubTab('plano')" class="px-4 py-2.5 rounded-full bg-surface-850 text-brand font-extrabold text-xs">✨ Gerar com Coach IA</button>
+        </div>
+      </div>
+    ` : `
+      <div class="space-y-4">
+        ${visibleSplits.map(split => {
+          const isIndividual = split.owner && split.owner !== 'shared';
+          return `
+            <div class="glass-card rounded-3xl p-4">
+              <div class="flex items-center justify-between gap-2 pb-3 mb-3 border-b subtle-border">
+                <div>
+                  <div class="flex items-center gap-2">
+                    <h3 class="font-display text-lg font-black text-white">${escapeHtml(split.name)}</h3>
+                    <span class="text-[10px] px-2 py-0.5 rounded-full font-bold ${isIndividual ? 'bg-brand/15 text-brand' : 'bg-surface-850 text-slate-400'}">
+                      ${isIndividual ? `Somente ${profile.name}` : 'Compartilhada'}
+                    </span>
+                  </div>
+                  <span class="text-[11px] text-slate-400">${split.exercises.length} exercícios</span>
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <button onclick="openExerciseFormModal('${split.id}')" class="px-3 py-1.5 rounded-full bg-brand/15 text-brand text-xs font-extrabold">+ Exercício</button>
+                  <button onclick="openSplitFormModal('${split.id}')" class="p-2 rounded-full bg-surface-850 text-slate-300 text-xs">✎</button>
+                  <button onclick="deleteSplit('${split.id}')" class="p-2 rounded-full bg-surface-850 text-rose-400 text-xs">✕</button>
+                </div>
+              </div>
+
+              <div class="space-y-2">
+                ${split.exercises.length > 0 ? split.exercises.map(ex => `
+                  <div class="flex items-center justify-between gap-2 bg-surface-950/70 border subtle-border rounded-2xl px-3 py-2.5">
+                    <div class="min-w-0 flex-1">
+                      <p class="text-xs font-extrabold text-white truncate">${escapeHtml(ex.name)}</p>
+                      <p class="text-[11px] text-slate-400">
+                        ${ex.warmupSets > 0 ? `Aq: ${ex.warmupSets} • ` : ''}Válidas: ${ex.workingSets} • ${escapeHtml(ex.repsRange)} • ${ex.rest}s
+                      </p>
+                    </div>
+                    <div class="flex items-center gap-1 shrink-0">
+                      <button onclick="openExerciseFormModal('${split.id}', '${ex.id}')" class="px-2.5 py-1.5 rounded-xl bg-surface-850 text-slate-200 text-[11px] font-bold">Editar</button>
+                      <button onclick="deleteExercise('${split.id}', '${ex.id}')" class="px-2.5 py-1.5 rounded-xl bg-surface-850 text-rose-400 text-[11px] font-bold">✕</button>
+                    </div>
+                  </div>
+                `).join('') : '<p class="text-xs text-slate-400 py-2">Nenhum exercício nesta ficha.</p>'}
+              </div>
+            </div>
+          `;
+        }).join('')}
+      </div>
+    `}
+  `;
+}
+
+/* ==================== TAB 3: DIETA & COACH IA ==================== */
+function setDietaSubTab(subTab) {
+  appConfig.dietaSubTab = subTab;
+  savePersistedState(appData, appConfig);
+  renderApp();
+}
+
+function handleMealPhotoUpload(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+
+  const reader = new FileReader();
+  reader.onload = async (e) => {
+    const dataUrl = e.target.result;
+    const base64Data = dataUrl.split(',')[1];
+    const mimeType = file.type || 'image/jpeg';
+
+    lastPhotoPreview = dataUrl;
+    lastPhotoAnalysis = null;
+    aiLoading = true;
+    renderApp();
+
+    try {
+      const profile = getProfile();
+      const nut = profile.nutrition;
+      const payload = {
+        contents: [{
+          role: 'user',
+          parts: [
+            { text: `Analise esta foto de refeição para ${profile.name} (objetivo: ${nut.goal.objective}, meta diária: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína). Identifique os alimentos visíveis, estime calorias, proteínas, carboidratos e gorduras e dê uma dica rápida.` },
+            { inlineData: { mimeType, data: base64Data } }
+          ]
+        }],
+        generationConfig: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: 'OBJECT',
+            properties: {
+              mealName: { type: 'STRING' },
+              items: { type: 'ARRAY', items: { type: 'STRING' } },
+              calories: { type: 'NUMBER' },
+              protein: { type: 'NUMBER' },
+              carbs: { type: 'NUMBER' },
+              fat: { type: 'NUMBER' },
+              feedback: { type: 'STRING' }
+            },
+            required: ['mealName', 'items', 'calories', 'protein', 'carbs', 'fat', 'feedback']
+          }
+        }
+      };
+
+      const result = await callGeminiApi(appConfig.geminiApiKey, payload);
+      const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
+      lastPhotoAnalysis = parseAiJson(rawText);
+      showToast('Refeição analisada pela IA!', 'success');
+    } catch (err) {
+      showToast('Adicione sua chave gratuita Gemini na aba Config para analisar fotos.', 'error');
+    } finally {
+      aiLoading = false;
+      renderApp();
+    }
+  };
+  reader.readAsDataURL(file);
+}
+
+function logAnalyzedMealToToday() {
+  if (!lastPhotoAnalysis) return;
+  const profile = getProfile();
+  const nut = profile.nutrition;
+  const today = new Date().toISOString().slice(0, 10);
+
+  nut.meals.unshift({
+    id: 'meal_' + Date.now(),
+    date: today,
+    time: new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }),
+    mealName: lastPhotoAnalysis.mealName,
+    items: lastPhotoAnalysis.items || [],
+    calories: Math.round(lastPhotoAnalysis.calories || 0),
+    protein: Math.round(lastPhotoAnalysis.protein || 0),
+    carbs: Math.round(lastPhotoAnalysis.carbs || 0),
+    fat: Math.round(lastPhotoAnalysis.fat || 0)
+  });
+
+  lastPhotoAnalysis = null;
+  lastPhotoPreview = null;
+  saveData(true);
+  renderApp();
+  showToast('Refeição registrada no diário!', 'success');
+}
+
+function deleteLoggedMeal(mealId) {
+  const profile = getProfile();
+  profile.nutrition.meals = profile.nutrition.meals.filter(m => m.id !== mealId);
+  saveData(true);
+  renderApp();
+}
+
+async function generateAiPlanFromGoal(event) {
+  event.preventDefault();
+  const profile = getProfile();
+  const nut = profile.nutrition;
+
+  const objective = document.getElementById('ai-goal-objective').value.trim();
+  const stats = document.getElementById('ai-goal-stats').value.trim();
+  const prefs = document.getElementById('ai-goal-prefs').value.trim();
+  const includeWorkout = document.getElementById('ai-goal-include-workout').checked;
+
+  aiLoading = true;
+  renderApp();
+
+  try {
+    const prompt = `Crie um plano personalizado para ${profile.name}. Objetivo: ${objective}. Dados: ${stats || 'Não informado'}. Preferências: ${prefs || 'Sem restrições'}. ${includeWorkout ? 'Inclua uma sugestão de ficha de treino objetiva.' : 'Deixe suggestedWorkout.exercises vazio.'}`;
+    const payload = {
+      contents: [{ role: 'user', parts: [{ text: prompt }] }],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: {
+          type: 'OBJECT',
+          properties: {
+            dailyTargets: {
+              type: 'OBJECT',
+              properties: { calories: { type: 'NUMBER' }, protein: { type: 'NUMBER' }, carbs: { type: 'NUMBER' }, fat: { type: 'NUMBER' } },
+              required: ['calories', 'protein', 'carbs', 'fat']
+            },
+            mealsPlan: {
+              type: 'ARRAY',
+              items: {
+                type: 'OBJECT',
+                properties: { title: { type: 'STRING' }, foods: { type: 'STRING' }, calories: { type: 'NUMBER' }, protein: { type: 'NUMBER' } },
+                required: ['title', 'foods', 'calories', 'protein']
+              }
+            },
+            strategyTip: { type: 'STRING' },
+            suggestedWorkout: {
+              type: 'OBJECT',
+              properties: {
+                splitName: { type: 'STRING' },
+                exercises: {
+                  type: 'ARRAY',
+                  items: {
+                    type: 'OBJECT',
+                    properties: { name: { type: 'STRING' }, warmupSets: { type: 'NUMBER' }, workingSets: { type: 'NUMBER' }, repsRange: { type: 'STRING' } },
+                    required: ['name', 'warmupSets', 'workingSets', 'repsRange']
+                  }
+                }
+              },
+              required: ['splitName', 'exercises']
+            }
+          },
+          required: ['dailyTargets', 'mealsPlan', 'strategyTip', 'suggestedWorkout']
+        }
+      }
+    };
+
+    const result = await callGeminiApi(appConfig.geminiApiKey, payload);
+    const plan = parseAiJson(result?.candidates?.[0]?.content?.parts?.[0]?.text);
+    nut.goal = {
+      objective,
+      calories: Math.round(plan.dailyTargets.calories || 2200),
+      protein: Math.round(plan.dailyTargets.protein || 160),
+      carbs: Math.round(plan.dailyTargets.carbs || 240),
+      fat: Math.round(plan.dailyTargets.fat || 65)
+    };
+    nut.dietPlan = plan;
+    saveData(true);
+    showToast('Plano personalizado gerado!', 'success');
+  } catch (err) {
+    const fallbackPlan = buildLocalFallbackPlan(profile.name, objective, stats, prefs, includeWorkout);
+    nut.goal = { objective, ...fallbackPlan.dailyTargets };
+    nut.dietPlan = fallbackPlan;
+    saveData(true);
+    showToast('Plano personalizado calculado!', 'success');
+  } finally {
+    aiLoading = false;
+    renderApp();
+  }
+}
+
+function applyAiWorkoutToFichas() {
+  const profile = getProfile();
+  const sw = profile.nutrition.dietPlan?.suggestedWorkout;
+  if (!sw || !Array.isArray(sw.exercises) || sw.exercises.length === 0) return;
+
+  const newSplit = {
+    id: 'split_ai_' + Date.now(),
+    name: sw.splitName || `Treino IA (${profile.name})`,
+    owner: appConfig.activeProfile,
+    exercises: sw.exercises.map((ex, idx) => ({
+      id: `ex_ai_${Date.now()}_${idx}`,
+      name: ex.name,
+      warmupSets: Math.max(0, Math.round(ex.warmupSets || 0)),
+      workingSets: Math.max(1, Math.round(ex.workingSets || 3)),
+      repsRange: ex.repsRange || '8-12 repetições',
+      rest: 90,
+      videoUrl: '',
+      notes: ''
+    }))
+  };
+
+  appData.sharedSplits.push(newSplit);
+  appConfig.selectedSplitId = newSplit.id;
+  appConfig.activeExerciseIndex = 0;
+  saveData(true);
+  setTab('treinar');
+  showToast(`Ficha "${newSplit.name}" salva para ${profile.name}!`, 'success');
+}
+
+async function sendCoachChatMessage(event) {
+  event.preventDefault();
+  const input = document.getElementById('coach-chat-input');
+  if (!input) return;
+  const userMsg = input.value.trim();
+  if (!userMsg || aiLoading) return;
+
+  const profile = getProfile();
+  const nut = profile.nutrition;
+  nut.chatHistory.push({ role: 'user', text: userMsg });
+  input.value = '';
+  aiLoading = true;
+  renderApp();
+
+  try {
+    const visibleSplits = getVisibleSplits();
+    const splitsSummary = visibleSplits.length > 0
+      ? visibleSplits.map(s => `${s.name} (${s.exercises.map(e => e.name).join(', ')})`).join(' | ')
+      : 'Nenhuma ficha montada ainda';
+    const systemInstruction = `Você é o Coach IA do app Pump It, especialista em nutrição esportiva e musculação. Você está conversando com ${profile.name}. Objetivo: ${nut.goal.objective}. Meta diária: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína, ${nut.goal.carbs}g carbo, ${nut.goal.fat}g gordura. Fichas atuais: ${splitsSummary}. Seja prático e direto em português.`;
+
+    const recentTurns = nut.chatHistory.slice(-8).map(m => ({
+      role: m.role === 'user' ? 'user' : 'model',
+      parts: [{ text: m.text }]
+    }));
+
+    const payload = { contents: recentTurns, systemInstruction: { parts: [{ text: systemInstruction }] } };
+    const result = await callGeminiApi(appConfig.geminiApiKey, payload);
+    const reply = result?.candidates?.[0]?.content?.parts?.[0]?.text || buildLocalCoachReply(userMsg, profile, nut, visibleSplits);
+    nut.chatHistory.push({ role: 'model', text: reply });
+    saveData(true);
+  } catch (err) {
+    const smartReply = buildLocalCoachReply(userMsg, profile, nut, getVisibleSplits());
+    nut.chatHistory.push({ role: 'model', text: smartReply });
+    saveData(true);
+  } finally {
+    aiLoading = false;
+    renderApp();
+  }
+}
+
+function clearCoachChat() {
+  getProfile().nutrition.chatHistory = [];
+  saveData(true);
+  renderApp();
+}
+
+function renderDietaView() {
+  const profile = getProfile();
+  const nut = profile.nutrition;
+  const subTab = appConfig.dietaSubTab || 'plano';
+  const today = new Date().toISOString().slice(0, 10);
+  const todayMeals = nut.meals.filter(m => m.date === today);
+
+  const totals = todayMeals.reduce((acc, m) => {
+    acc.calories += Number(m.calories) || 0;
+    acc.protein += Number(m.protein) || 0;
+    acc.carbs += Number(m.carbs) || 0;
+    acc.fat += Number(m.fat) || 0;
+    return acc;
+  }, { calories: 0, protein: 0, carbs: 0, fat: 0 });
+
+  const calPct = Math.min(100, Math.round((totals.calories / Math.max(1, nut.goal.calories)) * 100));
+  const protPct = Math.min(100, Math.round((totals.protein / Math.max(1, nut.goal.protein)) * 100));
+  const carbPct = Math.min(100, Math.round((totals.carbs / Math.max(1, nut.goal.carbs)) * 100));
+  const fatPct = Math.min(100, Math.round((totals.fat / Math.max(1, nut.goal.fat)) * 100));
+
+  let subContentHtml = '';
+
+  if (subTab === 'foto') {
+    subContentHtml = `
+      <div class="glass-card rounded-3xl p-4 mb-4">
+        <div class="flex items-center justify-between mb-3">
+          <div>
+            <h3 class="font-display text-base font-black text-white">Analisar Prato por Foto</h3>
+            <p class="text-[11px] text-slate-400">Tire uma foto ou envie da galeria para estimar kcal e macros.</p>
+          </div>
+          <span class="px-2.5 py-1 rounded-full bg-brand/15 text-brand text-[10px] font-extrabold">IA Visão</span>
+        </div>
+
+        <label class="w-full py-3.5 px-4 rounded-full bg-gradient-to-r from-brand to-emerald-400 hover:brightness-105 text-slate-950 font-display font-black text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-500/20">
+          <span>📸 Tirar Foto ou Escolher Imagem</span>
+          <input type="file" accept="image/*" capture="environment" onchange="handleMealPhotoUpload(event)" class="hidden" ${aiLoading ? 'disabled' : ''} />
+        </label>
+
+        ${aiLoading ? `
+          <div class="mt-4 bg-surface-950/80 border subtle-border rounded-2xl p-5 text-center">
+            <div class="w-7 h-7 border-2 border-brand border-t-transparent rounded-full animate-spin mx-auto mb-2.5"></div>
+            <p class="text-xs font-bold text-brand">Analisando alimentos e porções com IA...</p>
+          </div>
+        ` : ''}
+
+        ${lastPhotoAnalysis ? `
+          <div class="mt-4 bg-surface-950/90 border border-brand/35 rounded-2xl p-4 fade-in">
+            ${lastPhotoPreview ? `<img src="${lastPhotoPreview}" alt="Refeição" class="w-full h-36 object-cover rounded-xl mb-3 border subtle-border" />` : ''}
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <h4 class="font-display text-base font-black text-white">${escapeHtml(lastPhotoAnalysis.mealName)}</h4>
+              <span class="px-3 py-1 rounded-full bg-brand/15 text-brand text-xs font-extrabold">${Math.round(lastPhotoAnalysis.calories)} kcal</span>
+            </div>
+            <p class="text-[11px] text-slate-300 mb-3">${(lastPhotoAnalysis.items || []).map(escapeHtml).join(' • ')}</p>
+
+            <div class="grid grid-cols-3 gap-2 mb-3 text-center">
+              <div class="bg-surface-900 rounded-xl p-2 border subtle-border">
+                <span class="block text-[10px] text-slate-400">Proteína</span>
+                <span class="text-xs font-black text-brand">${Math.round(lastPhotoAnalysis.protein)}g</span>
+              </div>
+              <div class="bg-surface-900 rounded-xl p-2 border subtle-border">
+                <span class="block text-[10px] text-slate-400">Carboidrato</span>
+                <span class="text-xs font-black text-sky-400">${Math.round(lastPhotoAnalysis.carbs)}g</span>
+              </div>
+              <div class="bg-surface-900 rounded-xl p-2 border subtle-border">
+                <span class="block text-[10px] text-slate-400">Gordura</span>
+                <span class="text-xs font-black text-amber-400">${Math.round(lastPhotoAnalysis.fat)}g</span>
+              </div>
+            </div>
+
+            <p class="text-[11px] text-slate-300 bg-surface-900/80 rounded-xl p-2.5 mb-3">💡 ${escapeHtml(lastPhotoAnalysis.feedback)}</p>
+
+            <button onclick="logAnalyzedMealToToday()" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-xs">
+              + Registrar no Diário de Hoje
+            </button>
+          </div>
+        ` : ''}
+      </div>
+
+      <div class="glass-card rounded-3xl p-4">
+        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5">Refeições de Hoje (${todayMeals.length})</h3>
+        ${todayMeals.length > 0 ? todayMeals.map(m => `
+          <div class="flex items-center justify-between gap-2 py-2.5 border-b subtle-border last:border-b-0">
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-bold text-white truncate">${escapeHtml(m.mealName)} <span class="text-[10px] font-normal text-slate-500">• ${m.time}</span></p>
+              <p class="text-[11px] text-slate-400">${m.calories} kcal • P: ${m.protein}g • C: ${m.carbs}g • G: ${m.fat}g</p>
+            </div>
+            <button onclick="deleteLoggedMeal('${m.id}')" class="p-1.5 rounded-lg bg-surface-850 text-rose-400 text-xs">✕</button>
+          </div>
+        `).join('') : '<p class="text-xs text-slate-400 py-2">Nenhuma refeição registrada hoje.</p>'}
+      </div>
+    `;
+  } else if (subTab === 'plano') {
+    const plan = nut.dietPlan;
+    subContentHtml = `
+      <form onsubmit="generateAiPlanFromGoal(event)" class="glass-card rounded-3xl p-4 space-y-3 mb-4">
+        <div>
+          <h3 class="font-display text-base font-black text-white">Gerar Dieta & Treino por Objetivo</h3>
+          <p class="text-[11px] text-slate-400">Crie suas metas de dieta e sua ficha inicial para ${profile.name}.</p>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1">Objetivo Principal</label>
+          <select id="ai-goal-objective" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs font-bold text-white outline-none">
+            <option value="Hipertrofia (Ganho de Massa)" ${nut.goal.objective.includes('Hipertrofia') ? 'selected' : ''}>Hipertrofia (Ganho de Massa)</option>
+            <option value="Definição / Emagrecimento" ${nut.goal.objective.includes('Definição') ? 'selected' : ''}>Definição / Emagrecimento</option>
+            <option value="Recomposição Corporal" ${nut.goal.objective.includes('Recomposição') ? 'selected' : ''}>Recomposição Corporal</option>
+            <option value="Manutenção & Performance" ${nut.goal.objective.includes('Manutenção') ? 'selected' : ''}>Manutenção & Performance</option>
+          </select>
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1">Peso, Altura e Nível de Atividade</label>
+          <input type="text" id="ai-goal-stats" placeholder="Ex: 78kg, 1,75m, treino 4x na semana" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+        </div>
+
+        <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1">Preferências ou Alimentos que Gosta</label>
+          <input type="text" id="ai-goal-prefs" placeholder="Ex: 4 refeições/dia, frango, ovos, arroz, aveia" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+        </div>
+
+        <label class="flex items-center gap-2 text-xs text-slate-300 pt-1 cursor-pointer">
+          <input type="checkbox" id="ai-goal-include-workout" checked class="accent-emerald-400 w-4 h-4 rounded" />
+          <span>Sugerir também uma ficha individual para ${profile.name}</span>
+        </label>
+
+        <button type="submit" ${aiLoading ? 'disabled' : ''} class="w-full py-3.5 rounded-full bg-brand hover:bg-brand-hover text-slate-950 font-display font-black text-xs shadow-lg shadow-emerald-500/20 disabled:opacity-50">
+          ${aiLoading ? 'Gerando Plano...' : '✨ Gerar Plano Personalizado'}
+        </button>
+      </form>
+
+      ${plan ? `
+        <div class="glass-card rounded-3xl p-4 space-y-3 fade-in">
+          <div class="flex items-center justify-between">
+            <h4 class="font-display text-base font-black text-white">Plano Sugerido • ${profile.name}</h4>
+            <span class="text-[11px] font-bold text-brand">${nut.goal.calories} kcal/dia</span>
+          </div>
+          <p class="text-xs text-slate-300 bg-surface-950/70 border subtle-border rounded-2xl p-3">💡 ${escapeHtml(plan.strategyTip || '')}</p>
+
+          <div class="space-y-2">
+            ${(plan.mealsPlan || []).map(mp => `
+              <div class="bg-surface-950/70 border subtle-border rounded-2xl p-3">
+                <div class="flex items-center justify-between mb-1">
+                  <span class="text-xs font-extrabold text-white">${escapeHtml(mp.title)}</span>
+                  <span class="text-[11px] font-bold text-brand">${Math.round(mp.calories)} kcal • ${Math.round(mp.protein)}g prot</span>
+                </div>
+                <p class="text-[11px] text-slate-400">${escapeHtml(mp.foods)}</p>
+              </div>
+            `).join('')}
+          </div>
+
+          ${plan.suggestedWorkout && plan.suggestedWorkout.exercises && plan.suggestedWorkout.exercises.length > 0 ? `
+            <div class="pt-2 border-t subtle-border">
+              <div class="flex items-center justify-between mb-2">
+                <span class="text-xs font-extrabold text-white">Treino (${profile.name}): ${escapeHtml(plan.suggestedWorkout.splitName)}</span>
+                <button onclick="applyAiWorkoutToFichas()" class="px-3 py-1.5 rounded-full bg-brand text-slate-950 font-extrabold text-[11px]">
+                  + Salvar para ${profile.name}
+                </button>
+              </div>
+              <div class="space-y-1">
+                ${plan.suggestedWorkout.exercises.map(ex => `
+                  <p class="text-[11px] text-slate-400">• <strong class="text-slate-200">${escapeHtml(ex.name)}</strong> (${ex.workingSets} séries • ${escapeHtml(ex.repsRange)})</p>
+                `).join('')}
+              </div>
+            </div>
+          ` : ''}
+        </div>
+      ` : ''}
+    `;
+  } else {
+    const msgsHtml = nut.chatHistory.length > 0
+      ? nut.chatHistory.map(m => `
+          <div class="flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}">
+            <div class="max-w-[85%] rounded-2xl px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-line ${
+              m.role === 'user'
+                ? 'bg-brand text-slate-950 font-bold rounded-br-sm'
+                : 'bg-surface-950 border subtle-border text-slate-200 rounded-bl-sm'
+            }">${escapeHtml(m.text)}</div>
+          </div>
+        `).join('')
+      : `
+        <div class="text-center py-5 space-y-2">
+          <p class="text-xs text-slate-400">Use o Coach IA para montar seus treinos dia a dia e tirar dúvidas de dieta do ${profile.name}!</p>
+          <div class="flex flex-wrap justify-center gap-1.5 pt-2">
+            <button type="button" onclick="document.getElementById('coach-chat-input').value='Como montar minha primeira divisão de treino aqui no app?'" class="px-3 py-1.5 rounded-full bg-surface-950 border subtle-border text-[11px] text-slate-300 hover:text-brand">Montar divisão de treino</button>
+            <button type="button" onclick="document.getElementById('coach-chat-input').value='O que comer no pós-treino para bater ${nut.goal.protein}g de proteína?'" class="px-3 py-1.5 rounded-full bg-surface-950 border subtle-border text-[11px] text-slate-300 hover:text-brand">Ideias de pós-treino</button>
+            <button type="button" onclick="document.getElementById('coach-chat-input').value='Como substituir frango no almoço mantendo os macros?'" class="px-3 py-1.5 rounded-full bg-surface-950 border subtle-border text-[11px] text-slate-300 hover:text-brand">Substituir frango</button>
+          </div>
+        </div>
+      `;
+
+    subContentHtml = `
+      <div class="glass-card rounded-3xl p-4 flex flex-col">
+        <div class="flex items-center justify-between pb-3 mb-3 border-b subtle-border">
+          <div>
+            <h3 class="font-display text-base font-black text-white">Coach IA • Treino & Dieta</h3>
+            <span class="text-[11px] text-slate-400">Contexto ativo: ${profile.name} (${nut.goal.objective})</span>
+          </div>
+          ${nut.chatHistory.length > 0 ? `<button onclick="clearCoachChat()" class="text-[11px] text-slate-400 hover:text-rose-400">Limpar</button>` : ''}
+        </div>
+
+        <div class="space-y-2.5 max-h-72 overflow-y-auto mb-3 pr-1">
+          ${msgsHtml}
+          ${aiLoading ? `<div class="text-[11px] text-brand font-bold animate-pulse">Coach IA digitando...</div>` : ''}
+        </div>
+
+        <form onsubmit="sendCoachChatMessage(event)" class="flex items-center gap-2 pt-2 border-t subtle-border">
+          <input type="text" id="coach-chat-input" placeholder="Pergunte ao Coach IA..." class="flex-1 bg-surface-950 border border-white/10 focus:border-brand rounded-full px-4 py-2.5 text-xs text-white outline-none" />
+          <button type="submit" ${aiLoading ? 'disabled' : ''} class="px-4 py-2.5 rounded-full bg-brand text-slate-950 font-extrabold text-xs disabled:opacity-50">
+            Enviar
+          </button>
+        </form>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="mb-4">
+      <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Nutrição & Coach IA • ${profile.name}</span>
+      <h2 class="font-display text-2xl font-black text-white">Dieta & Metas</h2>
+    </div>
+
+    <div class="glass-card rounded-3xl p-4 mb-4">
+      <div class="flex items-center justify-between mb-2">
+        <span class="text-xs font-bold text-slate-300">Consumo de Hoje (${escapeHtml(nut.goal.objective)})</span>
+        <span class="font-display text-sm font-black text-white">${totals.calories} <span class="text-xs font-normal text-slate-400">/ ${nut.goal.calories} kcal</span></span>
+      </div>
+      <div class="w-full h-2 bg-surface-950 rounded-full overflow-hidden mb-3.5">
+        <div class="h-full bg-brand rounded-full transition-all" style="width: ${calPct}%"></div>
+      </div>
+
+      <div class="grid grid-cols-3 gap-2.5">
+        <div class="bg-surface-950/70 border subtle-border rounded-2xl p-2.5">
+          <div class="flex justify-between text-[10px] mb-1">
+            <span class="text-slate-400 font-bold">Proteína</span>
+            <span class="text-brand font-extrabold">${totals.protein}/${nut.goal.protein}g</span>
+          </div>
+          <div class="w-full h-1.5 bg-surface-900 rounded-full overflow-hidden">
+            <div class="h-full bg-brand rounded-full" style="width: ${protPct}%"></div>
+          </div>
+        </div>
+
+        <div class="bg-surface-950/70 border subtle-border rounded-2xl p-2.5">
+          <div class="flex justify-between text-[10px] mb-1">
+            <span class="text-slate-400 font-bold">Carbo</span>
+            <span class="text-sky-400 font-extrabold">${totals.carbs}/${nut.goal.carbs}g</span>
+          </div>
+          <div class="w-full h-1.5 bg-surface-900 rounded-full overflow-hidden">
+            <div class="h-full bg-sky-400 rounded-full" style="width: ${carbPct}%"></div>
+          </div>
+        </div>
+
+        <div class="bg-surface-950/70 border subtle-border rounded-2xl p-2.5">
+          <div class="flex justify-between text-[10px] mb-1">
+            <span class="text-slate-400 font-bold">Gordura</span>
+            <span class="text-amber-400 font-extrabold">${totals.fat}/${nut.goal.fat}g</span>
+          </div>
+          <div class="w-full h-1.5 bg-surface-900 rounded-full overflow-hidden">
+            <div class="h-full bg-amber-400 rounded-full" style="width: ${fatPct}%"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-cols-3 gap-1.5 bg-surface-900 p-1 rounded-full border subtle-border mb-4">
+      <button onclick="setDietaSubTab('foto')" class="py-2 rounded-full text-xs font-extrabold transition-all ${subTab === 'foto' ? 'bg-brand text-slate-950' : 'text-slate-400 hover:text-white'}">📸 Foto Prato</button>
+      <button onclick="setDietaSubTab('plano')" class="py-2 rounded-full text-xs font-extrabold transition-all ${subTab === 'plano' ? 'bg-brand text-slate-950' : 'text-slate-400 hover:text-white'}">✨ Gerar Plano</button>
+      <button onclick="setDietaSubTab('chat')" class="py-2 rounded-full text-xs font-extrabold transition-all ${subTab === 'chat' ? 'bg-brand text-slate-950' : 'text-slate-400 hover:text-white'}">💬 Coach IA</button>
+    </div>
+
+    ${subContentHtml}
+  `;
+}
+
+/* ==================== TAB 4: EVOLUÇÃO ==================== */
+function selectChartExercise(name) {
+  selectedChartExercise = name;
+  renderApp();
+}
+
+function renderEvolucaoView() {
+  const profile = getProfile();
+  const allExercises = [];
+  getVisibleSplits().forEach(s => {
+    s.exercises.forEach(ex => {
+      if (!allExercises.includes(ex.name)) allExercises.push(ex.name);
+    });
+  });
+
+  if (allExercises.length === 0) {
+    return `
+      <div class="mb-4">
+        <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Histórico • ${profile.name}</span>
+        <h2 class="font-display text-2xl font-black text-white">Evolução de Cargas</h2>
+      </div>
+      <div class="glass-card rounded-3xl p-6 text-center">
+        <p class="text-xs text-slate-400">Assim que vocês criarem fichas e finalizarem os primeiros treinos, os gráficos de progressão aparecerão aqui.</p>
+      </div>
+    `;
+  }
+
+  if (!selectedChartExercise || !allExercises.includes(selectedChartExercise)) {
+    selectedChartExercise = allExercises[0];
+  }
+
+  const history = (profile.logs && profile.logs[selectedChartExercise]) || [];
+  const currentRef = profile.refs[selectedChartExercise] || { weight: 0, reps: 0 };
+
+  let svgHtml = '<p class="text-xs text-slate-400 text-center py-8">Conclua treinos para visualizar o gráfico de evolução.</p>';
+  if (history.length > 0) {
+    const weights = history.map(h => Number(h.weight) || 0);
+    const minW = Math.max(0, Math.min(...weights) - 5);
+    const maxW = Math.max(...weights) + 5;
+    const range = Math.max(1, maxW - minW);
+
+    const width = 320;
+    const height = 140;
+    const padX = 24;
+    const padY = 20;
+
+    const points = history.map((h, i) => {
+      const x = history.length === 1 ? width / 2 : padX + (i / (history.length - 1)) * (width - padX * 2);
+      const y = height - padY - (((Number(h.weight) || 0) - minW) / range) * (height - padY * 2);
+      return { x, y, weight: h.weight };
+    });
+
+    const polylinePoints = points.map(p => `${p.x},${p.y}`).join(' ');
+    const circlesHtml = points.map(p => `
+      <circle cx="${p.x}" cy="${p.y}" r="4.5" fill="#00d48a" stroke="#090d16" stroke-width="2" />
+      <text x="${p.x}" y="${p.y - 9}" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="bold" font-family="Lato, sans-serif">${p.weight}kg</text>
+    `).join('');
+
+    svgHtml = `
+      <svg viewBox="0 0 ${width} ${height}" class="w-full h-40 overflow-visible">
+        <polyline fill="none" stroke="#00d48a" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" points="${polylinePoints}" />
+        ${circlesHtml}
+      </svg>
+    `;
+  }
+
+  return `
+    <div class="mb-4">
+      <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Histórico • ${profile.name}</span>
+      <h2 class="font-display text-2xl font-black text-white">Evolução de Cargas</h2>
+    </div>
+
+    <div class="glass-card rounded-3xl p-4 mb-4">
+      <label class="block text-xs font-bold text-slate-300 mb-1.5">Selecione o Exercício</label>
+      <select onchange="selectChartExercise(this.value)" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs font-extrabold text-white outline-none mb-4">
+        ${allExercises.map(name => `<option value="${escapeAttr(name)}" ${name === selectedChartExercise ? 'selected' : ''}>${escapeHtml(name)}</option>`).join('')}
+      </select>
+
+      <div class="flex items-center justify-between bg-surface-950/70 border subtle-border rounded-2xl px-4 py-3 mb-4">
+        <span class="text-xs text-slate-400">Marca Atual (${profile.name})</span>
+        <span class="font-display text-base font-black text-brand">${currentRef.weight}kg • ${currentRef.reps} reps</span>
+      </div>
+
+      <div class="bg-surface-950/70 border subtle-border rounded-2xl p-3">
+        ${svgHtml}
+      </div>
+    </div>
+
+    <div class="glass-card rounded-3xl p-4">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Registros Salvos</h3>
+      ${history.length > 0 ? [...history].reverse().map(entry => `
+        <div class="flex items-center justify-between py-2 border-b subtle-border last:border-b-0 text-xs">
+          <span class="text-slate-400">${escapeHtml(entry.date)}</span>
+          <span class="font-extrabold text-white">${entry.weight}kg • ${entry.reps} reps</span>
+        </div>
+      `).join('') : '<p class="text-xs text-slate-400">Sem histórico para este exercício.</p>'}
+    </div>
+  `;
+}
+
+/* ==================== TAB 5: CONFIGURAÇÕES ==================== */
+function saveGeneralSettings(event) {
+  event.preventDefault();
+  appConfig.firebaseUrl = document.getElementById('cfg-firebase-url').value.trim();
+  appConfig.geminiApiKey = document.getElementById('cfg-gemini-key').value.trim();
+  appConfig.defaultRestSeconds = Math.max(15, parseInt(document.getElementById('cfg-default-rest').value, 10) || 90);
+  savePersistedState(appData, appConfig);
+  if (appConfig.firebaseUrl) {
+    pullFromFirebase(false);
+  } else {
+    setSyncStatus('local', 'Modo Local');
+    showToast('Configurações salvas!', 'success');
+  }
+}
+
+function exportBackupJson() {
+  const blob = new Blob([JSON.stringify(appData, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `pump-it-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+  showToast('Backup JSON exportado!', 'success');
+}
+
+function importBackupJson(event) {
+  const file = event.target.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = (e) => {
+    try {
+      const parsed = JSON.parse(e.target.result);
+      if (parsed && Array.isArray(parsed.sharedSplits) && parsed.profiles) {
+        appData = parsed;
+        saveData(true);
+        renderApp();
+        showToast('Backup restaurado com sucesso!', 'success');
+      } else {
+        showToast('Arquivo JSON inválido.', 'error');
+      }
+    } catch (err) {
+      showToast('Erro ao ler arquivo de backup.', 'error');
+    }
+  };
+  reader.readAsText(file);
+}
+
+function clearAllDataToCleanState() {
+  appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
+  appConfig.selectedSplitId = '';
+  appConfig.activeExerciseIndex = 0;
+  saveData(true);
+  renderApp();
+  showToast('Todas as fichas e dados foram zerados!', 'info');
+}
+
+function renderConfigView() {
+  return `
+    <div class="mb-4">
+      <span class="text-[11px] font-bold uppercase tracking-wider text-brand">GitHub, Nuvem & Dados</span>
+      <h2 class="font-display text-2xl font-black text-white">Configurações</h2>
+    </div>
+
+    <div class="glass-card rounded-3xl p-4 mb-4 border border-brand/25">
+      <h3 class="font-display text-base font-black text-white mb-1">📂 Estrutura Modular no GitHub</h3>
+      <p class="text-xs text-slate-300 mb-2">Suba os arquivos separados no repositório (<code class="text-brand">index.html</code>, <code class="text-brand">styles.css</code>, <code class="text-brand">manifest.json</code> e a pasta <code class="text-brand">js/</code>) e ative o <strong>GitHub Pages</strong>.</p>
+    </div>
+
+    <form onsubmit="saveGeneralSettings(event)" class="glass-card rounded-3xl p-4 space-y-4 mb-4">
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Chave API Gemini (Opcional • Para Foto de Prato)</label>
+        <input type="password" id="cfg-gemini-key" value="${escapeAttr(appConfig.geminiApiKey || '')}" placeholder="AIzaSy..." class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">URL Firebase Realtime Database (Sincronizar 2 Celulares)</label>
+        <input type="url" id="cfg-firebase-url" value="${escapeAttr(appConfig.firebaseUrl || '')}" placeholder="https://seu-projeto-default-rtdb.firebaseio.com" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
+      </div>
+
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Descanso Padrão (segundos)</label>
+        <input type="number" id="cfg-default-rest" min="15" max="300" step="5" value="${appConfig.defaultRestSeconds || 90}" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs font-bold text-white outline-none" />
+      </div>
+
+      <div class="flex flex-wrap gap-2 pt-1">
+        <button type="submit" class="flex-1 py-3 rounded-full bg-brand text-slate-950 font-extrabold text-xs">Salvar Configurações</button>
+        ${appConfig.firebaseUrl ? `<button type="button" onclick="pullFromFirebase(false)" class="px-4 py-3 rounded-full bg-surface-850 text-brand font-bold text-xs">Sincronizar Agora</button>` : ''}
+      </div>
+    </form>
+
+    <div class="glass-card rounded-3xl p-4 space-y-2.5">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Backup & Reset</h3>
+      <button onclick="exportBackupJson()" class="w-full py-3 rounded-full bg-surface-850 hover:bg-surface-800 text-xs font-bold text-white">Exportar Backup (JSON)</button>
+      <label class="block w-full py-3 rounded-full bg-surface-850 hover:bg-surface-800 text-xs font-bold text-white text-center cursor-pointer">
+        Importar Backup (JSON)
+        <input type="file" accept=".json" onchange="importBackupJson(event)" class="hidden" />
+      </label>
+      <button onclick="clearAllDataToCleanState()" class="w-full py-3 rounded-full bg-rose-500/10 hover:bg-rose-500/20 text-xs font-bold text-rose-300 mt-2">
+        Zerar Todas as Fichas e Registros
+      </button>
+    </div>
+  `;
+}
+
+/* ==================== TOUCH SWIPE & BOOTSTRAP ==================== */
+function handleCardTouchStart(e) {
+  if (!e.touches || e.touches.length === 0) return;
+  touchStartX = e.touches[0].clientX;
+  touchStartY = e.touches[0].clientY;
+}
+
+function handleCardTouchEnd(e) {
+  if (!e.changedTouches || e.changedTouches.length === 0) return;
+  const dx = e.changedTouches[0].clientX - touchStartX;
+  const dy = e.changedTouches[0].clientY - touchStartY;
+  if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+    navigateExerciseCard(dx < 0 ? 1 : -1);
+  }
+}
+
+function renderApp() {
+  updateHeaderAndNavUI();
+  const mainEl = document.getElementById('app-main');
+  if (!mainEl) return;
+
+  if (currentTab === 'treinar') mainEl.innerHTML = renderTreinarView();
+  else if (currentTab === 'fichas') mainEl.innerHTML = renderFichasView();
+  else if (currentTab === 'dieta') mainEl.innerHTML = renderDietaView();
+  else if (currentTab === 'evolucao') mainEl.innerHTML = renderEvolucaoView();
+  else if (currentTab === 'config') mainEl.innerHTML = renderConfigView();
+}
+
+// Expor funções chamadas via atributos HTML (onclick/onsubmit/onchange)
+Object.assign(window, {
+  switchProfile,
+  setTab,
+  adjustTimer,
+  toggleTimerPause,
+  stopTimer,
+  closeModal,
+  openExerciseVideoModal,
+  selectSplit,
+  setWorkoutViewMode,
+  navigateExerciseCard,
+  goToExerciseCard,
+  startWorkoutSession,
+  updateSetField,
+  toggleSetDone,
+  finishWorkoutSession,
+  openSplitFormModal,
+  saveSplitForm,
+  deleteSplit,
+  openExerciseFormModal,
+  saveExerciseForm,
+  deleteExercise,
+  setDietaSubTab,
+  handleMealPhotoUpload,
+  logAnalyzedMealToToday,
+  deleteLoggedMeal,
+  generateAiPlanFromGoal,
+  applyAiWorkoutToFichas,
+  sendCoachChatMessage,
+  clearCoachChat,
+  selectChartExercise,
+  saveGeneralSettings,
+  exportBackupJson,
+  importBackupJson,
+  clearAllDataToCleanState,
+  handleCardTouchStart,
+  handleCardTouchEnd
+});
+
+window.addEventListener('DOMContentLoaded', () => {
+  renderApp();
+  if (appConfig.firebaseUrl) {
+    pullFromFirebase(true);
+  } else {
+    setSyncStatus('local', 'Modo Local');
+  }
+});
