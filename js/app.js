@@ -90,6 +90,8 @@ const MUSCLE_FOCUS_OPTIONS = [
   { id: 'abdomen', label: 'Abdômen' }
 ];
 const WORKOUT_SESSION_COUNT = 5;
+const MIN_EXERCISES_PER_WORKOUT = 5;
+const MAX_EXERCISES_PER_WORKOUT = 7;
 const LOWER_BODY_GROUPS = new Set(['quadriceps', 'posterior', 'gluteos', 'quadril', 'panturrilhas']);
 const UPPER_BODY_GROUPS = new Set(['peito', 'costas', 'ombros', 'ombro_posterior', 'biceps', 'triceps']);
 const CORE_GROUPS = new Set(['abdomen']);
@@ -115,7 +117,8 @@ function isValidAiWorkoutProgram(workouts) {
       !Array.isArray(workout.focusGroups) ||
       workout.focusGroups.length === 0 ||
       !Array.isArray(workout.exercises) ||
-      workout.exercises.length === 0
+      workout.exercises.length < MIN_EXERCISES_PER_WORKOUT ||
+      workout.exercises.length > MAX_EXERCISES_PER_WORKOUT
     ) return false;
 
     const focusGroups = new Set(workout.focusGroups);
@@ -2704,12 +2707,12 @@ Experiência e equipamentos de treino disponíveis: ${trainingSetup || 'não inf
 Prioridade ou área muscular desejada: ${trainingFocus || 'não especificada; distribua os focos de forma equilibrada com base no objetivo e perfil'}.
 As refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes.
 ${includeWorkout
-    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5. Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
+    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5, cada uma com 5 a 7 exercícios. Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
 REGRA ANATÔMICA OBRIGATÓRIA: nunca misture exercícios ou grupos de membros inferiores (quadríceps, posteriores, glúteos, quadril, panturrilhas) com membros superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão. Cada exercício deve informar region e muscleGroups corretos; use region "core" apenas para abdômen. Não classifique um exercício incorretamente para contornar a regra. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.`
     : 'Retorne suggestedWorkouts como array vazio e não gere sessões de treino.'}
 Não invente dados pessoais que não foram fornecidos.`;
     const workoutSystemInstruction = `Para gerar treinos, obedeça somente a estas regras universais:
-1. Gere exatamente 5 sessões ativas; a agenda terá 2 dias livres/descanso configuráveis.
+1. Gere exatamente 5 sessões ativas, com 5 a 7 exercícios em cada ficha; a agenda terá 2 dias livres/descanso configuráveis.
 2. Nunca misture exercícios de membros inferiores (pernas, glúteos, quadril, panturrilhas) e superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão.
 3. Use a prioridade muscular descrita pelo usuário, objetivo, dados e perfil ${profile.name} para decidir dinamicamente quantos dias serão inferiores ou superiores. Nomeie e subdivida cada sessão pelo foco muscular específico; não aplique uma divisão padrão.
 4. Ordene as sessões para alternar regiões ou ênfases e assegurar recuperação: nenhum grupo muscular pode ser treinado em sessões consecutivas.
@@ -2787,7 +2790,7 @@ Cada exercício deve declarar region (upper, lower ou core) e muscleGroups coere
       plan.mealsPlan.every(meal => Array.isArray(meal.alternatives) && meal.alternatives.length >= 2);
     const hasValidWorkoutProgram = !includeWorkout || isValidAiWorkoutProgram(plan.suggestedWorkouts);
     if (!hasMealAlternatives || !hasValidWorkoutProgram) {
-      throw new Error('O plano gerado não trouxe alternativas de refeições ou uma sequência de cinco treinos válida.');
+      throw new Error('O plano gerado não trouxe alternativas de refeições ou cinco fichas válidas com 5 a 7 exercícios cada.');
     }
     if (!includeWorkout) plan.suggestedWorkouts = [];
     nut.goal = {
@@ -2817,7 +2820,7 @@ function applyAiWorkoutToFichas() {
   const profile = getProfile();
   const workouts = profile.nutrition.dietPlan?.suggestedWorkouts;
   if (!isValidAiWorkoutProgram(workouts)) {
-    showToast('Gere novamente o plano para importar cinco fichas em sequência e sem mistura anatômica.', 'error');
+    showToast('Gere novamente o plano para importar cinco fichas com 5 a 7 exercícios e sem mistura anatômica.', 'error');
     return;
   }
 
@@ -3078,7 +3081,7 @@ function renderDietaView() {
           ${hasImportableWorkoutProgram ? `
             <div class="pt-2 border-t subtle-border">
               <div class="mb-2 flex items-center justify-between gap-2">
-                <span class="text-xs font-extrabold text-white">Divisão semanal • 5 fichas + 2 dias livres</span>
+                <span class="text-xs font-extrabold text-white">5 fichas • 5 a 7 exercícios cada • 2 dias livres</span>
                 <button onclick="applyAiWorkoutToFichas()" class="rounded-full bg-brand px-3 py-1.5 text-[11px] font-extrabold text-slate-950">
                   Salvar agenda
                 </button>

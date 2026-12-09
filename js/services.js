@@ -483,12 +483,37 @@ function buildLocalFallbackWorkouts(trainingFocus = '') {
           }
         ];
 
+  const accessoriesByGroup = {
+    quadriceps: ['Agachamento búlgaro', 'Afundo guiado', 'Cadeira extensora unilateral'],
+    posterior: ['Flexora sentada', 'Good morning leve', 'Pull-through na polia'],
+    gluteos: ['Coice na polia', 'Abdução de quadril', 'Passada longa'],
+    quadril: ['Abdução de quadril', 'Coice na polia', 'Passada lateral com faixa'],
+    panturrilhas: ['Panturrilha sentada', 'Panturrilha no leg press', 'Elevação unilateral de panturrilha'],
+    peito: ['Supino inclinado', 'Crucifixo na máquina', 'Crossover na polia'],
+    costas: ['Remada unilateral', 'Puxada com pegada neutra', 'Pulldown com braços retos'],
+    ombros: ['Elevação lateral', 'Desenvolvimento na máquina', 'Elevação frontal leve'],
+    ombro_posterior: ['Crucifixo inverso', 'Face pull', 'Remada alta para deltoide posterior'],
+    biceps: ['Rosca martelo', 'Rosca alternada', 'Rosca no banco inclinado'],
+    triceps: ['Tríceps francês', 'Tríceps testa', 'Extensão unilateral na polia']
+  };
+  const completeRoutine = (routine, region) => {
+    const exercises = [...routine.exercises];
+    for (const group of routine.focusGroups) {
+        for (const name of accessoriesByGroup[group] || []) {
+          if (exercises.length >= 6) break;
+          if (exercises.some(exerciseItem => exerciseItem.name === name)) continue;
+          exercises.push(exercise(name, region, group, 2, '10-15 repetições'));
+        }
+        if (exercises.length >= 6) break;
+    }
+    return { ...routine, exercises };
+  };
   const lowerIndex = { value: 0 };
   const upperIndex = { value: 0 };
   const sessions = regions.map((region, index) => {
     const routines = region === 'lower' ? lowerRoutines : upperRoutines;
     const pointer = region === 'lower' ? lowerIndex : upperIndex;
-    const routine = routines[pointer.value++];
+    const routine = completeRoutine(routines[pointer.value++], region);
     return { sequence: index + 1, ...routine };
   });
 
