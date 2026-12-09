@@ -24,6 +24,7 @@ export const DEFAULT_DATA = {
     bakkari: {
       name: 'Bakkari',
       weeklySchedule: null,
+      checkins: [],
       refs: {},
       logs: {},
       activeSession: null,
@@ -37,6 +38,7 @@ export const DEFAULT_DATA = {
     raissa: {
       name: 'Raíssa',
       weeklySchedule: null,
+      checkins: [],
       refs: {},
       logs: {},
       activeSession: null,

@@ -14,6 +14,7 @@ import {
   signOutFirebase,
   fetchPublicWorkoutCheckins,
   savePublicWorkoutCheckin,
+  updatePublicWorkoutCheckin,
   updatePublicWorkoutCheckinPhoto,
   callGeminiApi,
   parseAiJson,
@@ -46,6 +47,10 @@ let pendingWorkoutCheckin = null;
 let pendingWorkoutCheckinPhoto = '';
 let pendingWorkoutCheckinPostId = null;
 let pendingManualActivityCheckinPostId = null;
+let manualActivityCheckinEditingId = null;
+let manualActivityPhotoDataUrl = '';
+let manualActivityPhotoCompressing = false;
+let manualActivityCheckinSaving = false;
 let workoutCheckinPublishing = false;
 let workoutCheckinPhotoCompressing = false;
 let workoutCheckinPhotoSaving = false;
@@ -691,8 +696,14 @@ function renderCheckinsView() {
           <div class="min-w-0">
             <p class="font-bold text-white">${escapeHtml(getActivityTypeLabel(checkin.activityType))} • ${escapeHtml(checkin.workoutName || 'Atividade')}</p>
             <p class="text-[11px] text-slate-400">${Number(checkin.durationMin) || 0} min${checkin.photoDataUrl ? ' • foto' : ''}</p>
+            ${checkin.photoDataUrl ? `<img src="${escapeAttr(checkin.photoDataUrl)}" alt="Foto de ${escapeAttr(checkin.workoutName || 'atividade')}" loading="lazy" class="mt-2 max-h-36 rounded-lg object-cover" />` : ''}
           </div>
-          <span class="text-brand">✓</span>
+          <div class="flex shrink-0 flex-col items-end gap-2">
+            <span class="text-brand">✓</span>
+            ${checkin.uid === authUser?.uid && checkin.activityType !== 'musculacao'
+              ? `<button type="button" onclick="openManualActivityCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-surface-850 px-3 py-1.5 text-[10px] font-bold text-brand">Editar</button>`
+              : ''}
+          </div>
         </div>
       `).join('')
     : '<p class="mt-2 text-xs text-slate-400">Nenhuma atividade registrada neste dia.</p>';
@@ -735,15 +746,42 @@ function renderCheckinsView() {
   `;
 }
 
-function openManualActivityCheckin() {
+function renderManualActivityPhotoPreview() {
+  const preview = document.getElementById('manual-activity-photo-preview');
+  if (!preview) return;
+  preview.innerHTML = manualActivityPhotoDataUrl
+    ? `
+        <img src="${escapeAttr(manualActivityPhotoDataUrl)}" alt="Prévia da foto da atividade" class="max-h-64 w-full rounded-xl object-cover" />
+        <button type="button" onclick="clearManualActivityPhoto()" class="mt-2 w-full text-xs font-bold text-rose-300">Remover foto</button>
+      `
+    : '<p class="text-center text-[11px] text-slate-500">Nenhuma foto selecionada.</p>';
+}
+
+function openManualActivityCheckin(checkinId = null) {
+  const existingCheckin = checkinId
+    ? [...calendarWorkoutCheckins, ...publicWorkoutCheckins].find(checkin => checkin.id === checkinId)
+    : null;
+  if (checkinId && (
+    !existingCheckin ||
+    existingCheckin.uid !== authUser?.uid ||
+    existingCheckin.profileKey !== accountProfileKey ||
+    existingCheckin.activityType === 'musculacao'
+  )) {
+    showToast('Só é possível editar suas atividades registradas manualmente.', 'error');
+    return;
+  }
+
+  manualActivityCheckinEditingId = existingCheckin?.id || null;
   pendingManualActivityCheckinPostId = null;
+  manualActivityPhotoDataUrl = existingCheckin?.photoDataUrl || '';
+  const selectedActivityType = existingCheckin?.activityType || 'corrida';
   const options = ACTIVITY_TYPES.map(type =>
-    `<option value="${type.id}">${type.label}</option>`
+    `<option value="${type.id}" ${type.id === selectedActivityType ? 'selected' : ''}>${type.label}</option>`
   ).join('');
   openModal(`
     <div class="mb-4">
-      <h3 class="font-display text-lg font-black text-white">Registrar atividade</h3>
-      <p class="mt-1 text-xs text-slate-400">Use nos dias livres para corrida, caminhada ou outra atividade.</p>
+      <h3 class="font-display text-lg font-black text-white">${existingCheckin ? 'Editar atividade' : 'Registrar atividade'}</h3>
+      <p class="mt-1 text-xs text-slate-400">Registre corrida, caminhada ou outra atividade e, se quiser, anexe uma foto.</p>
     </div>
     <form onsubmit="saveManualActivityCheckin(event)" class="space-y-3">
       <div>
@@ -754,22 +792,66 @@ function openManualActivityCheckin() {
       </div>
       <div>
         <label for="manual-activity-name" class="mb-1 block text-xs font-bold text-slate-300">Detalhe (opcional)</label>
-        <input id="manual-activity-name" maxlength="80" placeholder="Ex.: corrida no parque" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+        <input id="manual-activity-name" maxlength="80" value="${escapeAttr(existingCheckin?.workoutName || '')}" placeholder="Ex.: corrida no parque" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
       </div>
       <div>
         <label for="manual-activity-duration" class="mb-1 block text-xs font-bold text-slate-300">Duração em minutos</label>
-        <input id="manual-activity-duration" type="number" min="1" max="1440" value="30" required class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+        <input id="manual-activity-duration" type="number" min="1" max="1440" value="${Number(existingCheckin?.durationMin) || 30}" required class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+      </div>
+      <div>
+        <label for="manual-activity-photo" class="block cursor-pointer rounded-xl bg-surface-850 px-4 py-3 text-center text-xs font-bold text-brand">Escolher ou tirar foto</label>
+        <input id="manual-activity-photo" type="file" accept="image/*" capture="environment" onchange="handleManualActivityPhoto(event)" class="hidden" />
+        <div id="manual-activity-photo-preview" class="mt-3"></div>
+        <p id="manual-activity-photo-status" class="mt-2 text-center text-[11px] text-slate-400"></p>
       </div>
       <p id="manual-activity-error" role="alert" class="hidden text-xs text-rose-300"></p>
-      <button id="save-manual-activity" type="submit" class="w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950">Salvar atividade</button>
-      <button type="button" onclick="cancelManualActivityCheckin()" class="w-full rounded-full bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
+      <button id="save-manual-activity" type="submit" class="w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950">${existingCheckin ? 'Salvar alterações' : 'Salvar atividade'}</button>
+      <button id="cancel-manual-activity" type="button" onclick="cancelManualActivityCheckin()" class="w-full rounded-full bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
     </form>
   `);
+  renderManualActivityPhotoPreview();
+}
+
+async function handleManualActivityPhoto(event) {
+  const input = event.currentTarget;
+  const file = input.files?.[0];
+  if (!file || manualActivityPhotoCompressing) return;
+
+  const status = document.getElementById('manual-activity-photo-status');
+  const saveButton = document.getElementById('save-manual-activity');
+  const previousPhoto = manualActivityPhotoDataUrl;
+  manualActivityPhotoCompressing = true;
+  input.disabled = true;
+  if (saveButton) saveButton.disabled = true;
+  if (status) status.textContent = 'Comprimindo foto...';
+
+  try {
+    manualActivityPhotoDataUrl = await compressWorkoutCheckinPhoto(file, 115 * 1024);
+    renderManualActivityPhotoPreview();
+    if (status) status.textContent = `Foto pronta (${(manualActivityPhotoDataUrl.length / 1024).toFixed(1)} KB).`;
+  } catch (compressionError) {
+    manualActivityPhotoDataUrl = previousPhoto;
+    renderManualActivityPhotoPreview();
+    if (status) status.textContent = compressionError.message;
+  } finally {
+    input.disabled = false;
+    manualActivityPhotoCompressing = false;
+    if (saveButton) saveButton.disabled = false;
+  }
+}
+
+function clearManualActivityPhoto() {
+  manualActivityPhotoDataUrl = '';
+  const input = document.getElementById('manual-activity-photo');
+  const status = document.getElementById('manual-activity-photo-status');
+  if (input) input.value = '';
+  if (status) status.textContent = 'A foto será removida ao salvar.';
+  renderManualActivityPhotoPreview();
 }
 
 async function saveManualActivityCheckin(event) {
   event.preventDefault();
-  if (!authUser || !accountProfileKey) return;
+  if (!authUser || !accountProfileKey || manualActivityCheckinSaving || manualActivityPhotoCompressing) return;
 
   const activityType = document.getElementById('manual-activity-type').value;
   const durationMin = Number(document.getElementById('manual-activity-duration').value);
@@ -778,10 +860,27 @@ async function saveManualActivityCheckin(event) {
   if (!activity || !Number.isInteger(durationMin) || durationMin < 1 || durationMin > 1440) return;
 
   const button = document.getElementById('save-manual-activity');
+  const cancelButton = document.getElementById('cancel-manual-activity');
   const error = document.getElementById('manual-activity-error');
+  const existingCheckin = manualActivityCheckinEditingId
+    ? [...calendarWorkoutCheckins, ...publicWorkoutCheckins].find(checkin => checkin.id === manualActivityCheckinEditingId)
+    : null;
+  if (manualActivityCheckinEditingId && (
+    !existingCheckin ||
+    existingCheckin.uid !== authUser.uid ||
+    existingCheckin.profileKey !== accountProfileKey ||
+    existingCheckin.activityType === 'musculacao'
+  )) {
+    if (error) {
+      error.textContent = 'Esta atividade não está mais disponível para edição.';
+      error.classList.remove('hidden');
+    }
+    return;
+  }
+
   if (button) {
     button.disabled = true;
-    button.textContent = 'Salvando...';
+    button.textContent = manualActivityPhotoDataUrl ? 'Salvando atividade e foto...' : 'Salvando...';
   }
   if (error) {
     error.textContent = '';
@@ -789,22 +888,44 @@ async function saveManualActivityCheckin(event) {
   }
 
   const checkin = {
+    ...(existingCheckin || {}),
     profileKey: accountProfileKey,
     profileName: getProfile().name,
     workoutName: nameInput || activity.label,
     activityType,
-    dateKey: getLocalDateKey(new Date()),
+    dateKey: existingCheckin?.dateKey || getLocalDateKey(new Date()),
     durationMin,
     totalWorkingDone: 0,
     totalVolume: 0,
-    createdAt: Date.now()
+    createdAt: existingCheckin?.createdAt || Date.now(),
+    ...(manualActivityPhotoDataUrl ? { photoDataUrl: manualActivityPhotoDataUrl } : {})
   };
+  delete checkin.id;
+  if (!manualActivityPhotoDataUrl) delete checkin.photoDataUrl;
+
   try {
-    pendingManualActivityCheckinPostId ||= makePublicCheckinId();
-    await savePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, checkin, pendingManualActivityCheckinPostId);
+    manualActivityCheckinSaving = true;
+    if (cancelButton) cancelButton.disabled = true;
+    const postId = manualActivityCheckinEditingId || (pendingManualActivityCheckinPostId ||= makePublicCheckinId());
+    if (manualActivityCheckinEditingId) {
+      await updatePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, postId, checkin);
+    } else {
+      await savePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, checkin, postId);
+    }
+    const savedCheckin = { ...checkin, id: postId, uid: authUser.uid };
+    const profile = appData.profiles[accountProfileKey];
+    if (profile) {
+      if (!Array.isArray(profile.checkins)) profile.checkins = [];
+      const historyIndex = profile.checkins.findIndex(item => item.id === postId);
+      if (historyIndex < 0) profile.checkins.push(savedCheckin);
+      else profile.checkins[historyIndex] = savedCheckin;
+      await saveData(true);
+    }
     pendingManualActivityCheckinPostId = null;
+    manualActivityCheckinEditingId = null;
+    manualActivityPhotoDataUrl = '';
     closeModal();
-    showToast(`${activity.label} registrada!`, 'success');
+    showToast(existingCheckin ? 'Atividade atualizada!' : `${activity.label} registrada!`, 'success');
     loadPublicWorkoutCheckins();
   } catch (saveError) {
     console.error('Erro ao salvar atividade:', saveError);
@@ -813,14 +934,23 @@ async function saveManualActivityCheckin(event) {
       button.textContent = 'Tentar salvar novamente';
     }
     if (error) {
-      error.textContent = `Não foi possível registrar a atividade. Confira as regras publicCheckins no Firebase. ${saveError.message}`;
+      error.textContent = `Não foi possível salvar a atividade e a foto. Confira as regras publicCheckins no Firebase. ${saveError.message}`;
       error.classList.remove('hidden');
+    }
+  } finally {
+    manualActivityCheckinSaving = false;
+    if (cancelButton && cancelButton.isConnected) cancelButton.disabled = false;
+    if (button && button.isConnected) {
+      button.disabled = false;
+      button.textContent = manualActivityCheckinEditingId ? 'Salvar alterações' : 'Salvar atividade';
     }
   }
 }
 
 function cancelManualActivityCheckin() {
   pendingManualActivityCheckinPostId = null;
+  manualActivityCheckinEditingId = null;
+  manualActivityPhotoDataUrl = '';
   closeModal();
 }
 
@@ -1293,7 +1423,7 @@ function loadWorkoutCheckinImage(file) {
   });
 }
 
-async function compressWorkoutCheckinPhoto(file) {
+async function compressWorkoutCheckinPhoto(file, maxLength = MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) {
   if (file.type && !file.type.startsWith('image/')) throw new Error('Selecione um arquivo de imagem.');
 
   const image = await loadWorkoutCheckinImage(file);
@@ -1311,10 +1441,10 @@ async function compressWorkoutCheckinPhoto(file) {
     canvas.height = Math.max(1, Math.floor(originalHeight * scale));
     context.drawImage(image, 0, 0, canvas.width, canvas.height);
     const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
-    if (dataUrl.length < MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) return dataUrl;
+    if (dataUrl.length < maxLength) return dataUrl;
     scale *= 0.8;
   }
-  throw new Error('A foto não pôde ser reduzida para menos de 120 KB. Escolha outra imagem.');
+  throw new Error(`A foto não pôde ser reduzida para menos de ${Math.floor(maxLength / 1024)} KB. Escolha outra imagem.`);
 }
 
 async function handleWorkoutCheckinPhoto(event) {
@@ -3034,6 +3164,8 @@ Object.assign(window, {
   openManualActivityCheckin,
   saveManualActivityCheckin,
   cancelManualActivityCheckin,
+  handleManualActivityPhoto,
+  clearManualActivityPhoto,
   handleWorkoutCheckinPhoto,
   clearWorkoutCheckinPhoto,
   saveWorkoutCheckinPhoto,

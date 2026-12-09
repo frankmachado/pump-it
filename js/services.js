@@ -187,6 +187,23 @@ export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin, postI
   return id;
 }
 
+export async function updatePublicWorkoutCheckin(firebaseUrl, user, postId, checkin) {
+  const root = getFirebaseDatabaseRoot(firebaseUrl);
+  if (!root || !user?.uid || !postId) throw new Error('Firebase, usuário ou check-in ausente.');
+  if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 120 * 1024) {
+    throw new Error('A foto precisa ter menos de 120 KB após a compressão.');
+  }
+
+  const token = await user.getIdToken();
+  const url = `${root}/publicCheckins/${encodeURIComponent(postId)}.json?auth=${encodeURIComponent(token)}`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ...checkin, uid: user.uid })
+  });
+  if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
+}
+
 export async function updatePublicWorkoutCheckinPhoto(firebaseUrl, user, postId, photoDataUrl) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !user?.uid || !postId) throw new Error('Firebase, usuário ou check-in ausente.');
