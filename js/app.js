@@ -51,6 +51,10 @@ let currentCheckinMonth = new Date(new Date().getFullYear(), new Date().getMonth
 let selectedCheckinDateKey = getLocalDateKey(new Date());
 let pendingWorkoutCheckin = null;
 let pendingWorkoutCheckinPhoto = '';
+let pendingWorkoutPhotoSource = '';
+let pendingWorkoutPhotoDetails = null;
+let pendingWorkoutPhotoTemplate = 'complete';
+let workoutPhotoRenderRequestId = 0;
 let pendingWorkoutCheckinPostId = null;
 let pendingManualActivityCheckinPostId = null;
 let manualActivityCheckinEditingId = null;
@@ -79,6 +83,12 @@ const ACTIVITY_TYPES = [
   { id: 'ciclismo', label: 'Ciclismo' },
   { id: 'natacao', label: 'Natação' },
   { id: 'outro', label: 'Outro' }
+];
+const WORKOUT_PHOTO_TEMPLATES = [
+  { id: 'load', label: 'Carga e recordes' },
+  { id: 'volume', label: 'Volume e séries' },
+  { id: 'workout', label: 'Treino e grupos' },
+  { id: 'complete', label: 'Resumo completo' }
 ];
 const MUSCLE_FOCUS_OPTIONS = [
   { id: 'peito', label: 'Peito' },
@@ -1827,6 +1837,18 @@ function finishWorkoutSession() {
     totalVolume: Math.round(totalVolume),
     createdAt: Date.now()
   } : null;
+  const bestLift = progressItems.reduce((best, item) =>
+    !best || item.weight > best.weight ? item : best, null
+  );
+  pendingWorkoutPhotoDetails = pendingWorkoutCheckin ? {
+    focusLabel: (split.focusGroups || [])
+      .map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group)
+      .join(' • ') || 'Treino de musculação',
+    bestLift,
+    records: progressItems.filter(item =>
+      item.badge === 'Nova marca' || item.badge.startsWith('+')
+    )
+  } : null;
   pendingWorkoutCheckinPostId = pendingWorkoutCheckin ? makePublicCheckinId() : null;
   if (pendingWorkoutCheckin) {
     if (!Array.isArray(profile.checkins)) profile.checkins = [];
@@ -1844,6 +1866,8 @@ function finishWorkoutSession() {
   saveData(true);
   renderApp();
   pendingWorkoutCheckinPhoto = '';
+  pendingWorkoutPhotoSource = '';
+  pendingWorkoutPhotoTemplate = 'complete';
   workoutCheckinPublishing = false;
   workoutCheckinPhotoSaving = false;
   workoutCheckinSaveError = '';
@@ -1909,8 +1933,14 @@ function finishWorkoutSession() {
     <div class="rounded-2xl border border-brand/25 bg-surface-950/70 p-3 mb-4">
       <h4 class="text-xs font-extrabold text-white">📸 Foto do dia e check-in</h4>
       ${pendingWorkoutCheckin ? `
-        <p id="workout-checkin-record-status" class="mt-1 text-[11px] text-slate-300">Registrando automaticamente como musculação...</p>
-        <p class="mt-1 text-[11px] text-slate-400">A foto é opcional; o check-in aparece na agenda mesmo sem foto.</p>
+        <p id="workout-checkin-record-status" class="mt-1 text-[11px] text-slate-300">${authUser ? 'Registrando automaticamente como musculação...' : 'Entre na sua conta para publicar o check-in no feed.'}</p>
+        <p class="mt-1 text-[11px] text-slate-400">A foto é opcional. Com ela, escolha um modelo para criar um card e baixar, compartilhar ou publicar no feed.</p>
+        <label for="workout-photo-template" class="mt-3 block text-[10px] font-bold uppercase tracking-wider text-slate-400">Modelo do card</label>
+        <select id="workout-photo-template" onchange="selectWorkoutPhotoTemplate(this.value)" class="mt-1 w-full rounded-xl border border-white/10 bg-surface-850 px-3 py-2.5 text-xs font-bold text-white">
+          ${WORKOUT_PHOTO_TEMPLATES.map(template => `
+            <option value="${template.id}" ${template.id === pendingWorkoutPhotoTemplate ? 'selected' : ''}>${template.label}</option>
+          `).join('')}
+        </select>
         <label for="workout-checkin-photo" class="mt-3 block cursor-pointer rounded-xl bg-surface-850 px-4 py-3 text-center text-xs font-bold text-brand">
           Escolher ou tirar foto
         </label>
@@ -1918,8 +1948,16 @@ function finishWorkoutSession() {
         <p id="workout-checkin-photo-status" class="mt-2 text-center text-[11px] text-slate-400">Você também pode concluir sem foto.</p>
         <div id="workout-checkin-photo-preview" class="mt-3"></div>
         <p id="workout-checkin-error" role="alert" class="mt-2 hidden text-xs text-rose-300"></p>
-        <button id="save-workout-checkin-photo" onclick="saveWorkoutCheckinPhoto()" disabled class="mt-3 w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950 disabled:opacity-40">
-          Salvar foto no check-in
+        <div class="mt-3 grid grid-cols-2 gap-2">
+          <button id="download-workout-checkin-card" onclick="downloadWorkoutCheckinCard()" disabled class="rounded-full bg-surface-850 py-2.5 text-[11px] font-bold text-white disabled:opacity-40">
+            Salvar no dispositivo
+          </button>
+          <button id="share-workout-checkin-card" onclick="shareWorkoutCheckinCard()" disabled class="rounded-full bg-surface-850 py-2.5 text-[11px] font-bold text-white disabled:opacity-40">
+            Compartilhar
+          </button>
+        </div>
+        <button id="save-workout-checkin-photo" onclick="saveWorkoutCheckinPhoto()" disabled class="mt-2 w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950 disabled:opacity-40">
+          Publicar card no feed
         </button>
         <button id="retry-workout-checkin" onclick="retryWorkoutCheckin()" class="mt-2 hidden w-full rounded-full bg-surface-850 py-2.5 text-xs font-bold text-amber-300">
           Tentar registrar check-in novamente
@@ -1953,6 +1991,15 @@ function loadWorkoutCheckinImage(file) {
   });
 }
 
+function loadWorkoutCheckinDataUrl(dataUrl) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => resolve(image);
+    image.onerror = () => reject(new Error('Não foi possível montar o card com esta foto.'));
+    image.src = dataUrl;
+  });
+}
+
 async function compressWorkoutCheckinPhoto(file, maxLength = MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) {
   if (file.type && !file.type.startsWith('image/')) throw new Error('Selecione um arquivo de imagem.');
 
@@ -1977,16 +2024,233 @@ async function compressWorkoutCheckinPhoto(file, maxLength = MAX_CHECKIN_PHOTO_D
   throw new Error(`A foto não pôde ser reduzida para menos de ${Math.floor(maxLength / 1024)} KB. Escolha outra imagem.`);
 }
 
+function drawFittedWorkoutText(context, text, x, y, maxWidth, fontSize = 32, color = '#ffffff') {
+  let size = fontSize;
+  context.textAlign = 'left';
+  context.textBaseline = 'alphabetic';
+  context.fillStyle = color;
+  do {
+    context.font = `900 ${size}px Lato, Arial, sans-serif`;
+    if (context.measureText(text).width <= maxWidth || size <= 18) break;
+    size -= 2;
+  } while (size > 18);
+  context.fillText(text, x, y, maxWidth);
+}
+
+function drawWorkoutMetric(context, label, value, x, y, width, accent = false) {
+  context.textAlign = 'left';
+  context.textBaseline = 'alphabetic';
+  context.fillStyle = '#94a3b8';
+  context.font = '700 17px Lato, Arial, sans-serif';
+  context.fillText(label.toUpperCase(), x, y);
+  context.fillStyle = accent ? '#00d48a' : '#ffffff';
+  context.font = '900 35px Lato, Arial, sans-serif';
+  context.fillText(value, x, y + 42, width);
+}
+
+function formatWorkoutCardNumber(value) {
+  return Math.round(Number(value) || 0).toLocaleString('pt-BR');
+}
+
+async function buildWorkoutPhotoCard(sourceDataUrl, templateId) {
+  if (!pendingWorkoutCheckin || !pendingWorkoutPhotoDetails) {
+    throw new Error('O resumo do treino não está disponível.');
+  }
+  const image = await loadWorkoutCheckinDataUrl(sourceDataUrl);
+  const canvas = document.createElement('canvas');
+  const workout = pendingWorkoutCheckin;
+  const details = pendingWorkoutPhotoDetails;
+  const template = WORKOUT_PHOTO_TEMPLATES.find(option => option.id === templateId);
+  if (!template) throw new Error('Selecione um modelo válido para o card.');
+
+  const bestLift = details.bestLift;
+  const recordItems = details.records || [];
+  const recordNames = recordItems.slice(0, 2).map(item =>
+    `${item.name} (${item.badge})`
+  );
+  if (recordItems.length > 2) recordNames.push(`+${recordItems.length - 2}`);
+  const recordSummary = recordNames.join(' • ') || 'Sem recorde novo desta vez';
+  const dateLabel = new Date(`${workout.dateKey}T12:00:00`).toLocaleDateString('pt-BR', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric'
+  });
+  const liftValue = bestLift
+    ? `${formatWorkoutCardNumber(bestLift.weight)} kg`
+    : '—';
+
+  let scale = 1;
+  for (let attempt = 0; attempt < 18; attempt++) {
+    canvas.width = Math.max(1, Math.floor(720 * scale));
+    canvas.height = Math.max(1, Math.floor(900 * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Este navegador não permite criar o card.');
+    context.setTransform(scale, 0, 0, scale, 0, 0);
+
+    const cropScale = Math.max(720 / image.naturalWidth, 900 / image.naturalHeight);
+    const sourceWidth = 720 / cropScale;
+    const sourceHeight = 900 / cropScale;
+    context.drawImage(
+      image,
+      (image.naturalWidth - sourceWidth) / 2,
+      (image.naturalHeight - sourceHeight) / 2,
+      sourceWidth,
+      sourceHeight,
+      0,
+      0,
+      720,
+      900
+    );
+
+    const shade = context.createLinearGradient(0, 0, 0, 900);
+    shade.addColorStop(0, 'rgba(5, 10, 18, 0.35)');
+    shade.addColorStop(0.34, 'rgba(5, 10, 18, 0.04)');
+    shade.addColorStop(0.62, 'rgba(5, 10, 18, 0.50)');
+    shade.addColorStop(1, 'rgba(5, 10, 18, 0.92)');
+    context.fillStyle = shade;
+    context.fillRect(0, 0, 720, 900);
+
+    context.fillStyle = '#00d48a';
+    context.fillRect(38, 42, 8, 40);
+    drawFittedWorkoutText(context, 'PUMP IT', 60, 67, 340, 26);
+    context.fillStyle = 'rgba(9, 13, 22, 0.72)';
+    context.fillRect(38, 98, 222, 34);
+    context.fillStyle = '#baf7df';
+    context.font = '800 14px Lato, Arial, sans-serif';
+    context.textBaseline = 'middle';
+    context.fillText(template.label.toUpperCase(), 52, 115);
+
+    context.fillStyle = 'rgba(9, 13, 22, 0.88)';
+    context.fillRect(28, 430, 664, 440);
+    context.fillStyle = '#00d48a';
+    context.fillRect(28, 430, 5, 440);
+    drawFittedWorkoutText(context, workout.workoutName, 52, 492, 612, 34);
+    context.fillStyle = '#b7c3d4';
+    context.font = '700 18px Lato, Arial, sans-serif';
+    context.textBaseline = 'alphabetic';
+    context.fillText(details.focusLabel, 52, 528, 610);
+    context.fillStyle = '#64748b';
+    context.fillRect(52, 548, 612, 1);
+
+    if (templateId === 'load') {
+      context.fillStyle = '#94a3b8';
+      context.font = '800 17px Lato, Arial, sans-serif';
+      context.fillText('MAIOR CARGA DO TREINO', 52, 594);
+      drawFittedWorkoutText(context, liftValue, 52, 680, 600, 66, '#00d48a');
+      if (bestLift) {
+        drawFittedWorkoutText(context, bestLift.name, 52, 724, 600, 23);
+        context.fillStyle = '#cbd5e1';
+        context.font = '700 18px Lato, Arial, sans-serif';
+        context.fillText(`${bestLift.reps} repetições`, 52, 758);
+      }
+      drawFittedWorkoutText(context, `RECORDES  •  ${recordSummary}`, 52, 820, 610, 18, '#baf7df');
+    } else if (templateId === 'volume') {
+      context.fillStyle = '#94a3b8';
+      context.font = '800 17px Lato, Arial, sans-serif';
+      context.fillText('VOLUME TOTAL', 52, 594);
+      drawFittedWorkoutText(context, `${formatWorkoutCardNumber(workout.totalVolume)} kg`, 52, 680, 610, 58, '#00d48a');
+      drawWorkoutMetric(context, 'Séries', formatWorkoutCardNumber(workout.totalWorkingDone), 52, 748, 250, true);
+      drawWorkoutMetric(context, 'Duração', formatDurationSeconds(workout.durationSeconds), 360, 748, 300);
+    } else if (templateId === 'workout') {
+      context.fillStyle = '#94a3b8';
+      context.font = '800 17px Lato, Arial, sans-serif';
+      context.fillText('SESSÃO CONCLUÍDA', 52, 594);
+      drawFittedWorkoutText(context, details.focusLabel, 52, 650, 610, 35, '#00d48a');
+      drawWorkoutMetric(context, 'Séries válidas', formatWorkoutCardNumber(workout.totalWorkingDone), 52, 720, 270, true);
+      drawWorkoutMetric(context, 'Duração', formatDurationSeconds(workout.durationSeconds), 360, 720, 300);
+      drawFittedWorkoutText(context, `${formatWorkoutCardNumber(workout.totalVolume)} kg de volume`, 52, 812, 610, 22);
+    } else {
+      drawWorkoutMetric(context, 'Volume', `${formatWorkoutCardNumber(workout.totalVolume)} kg`, 52, 620, 280, true);
+      drawWorkoutMetric(context, 'Séries', formatWorkoutCardNumber(workout.totalWorkingDone), 370, 620, 270);
+      drawWorkoutMetric(context, 'Maior carga', liftValue, 52, 720, 280);
+      drawWorkoutMetric(context, 'Recordes', formatWorkoutCardNumber(recordItems.length), 370, 720, 270, true);
+      context.fillStyle = '#cbd5e1';
+      context.font = '700 16px Lato, Arial, sans-serif';
+      context.fillText(recordSummary, 52, 812, 610);
+    }
+
+    context.fillStyle = '#94a3b8';
+    context.font = '700 15px Lato, Arial, sans-serif';
+    context.fillText(`${workout.profileName}  •  ${dateLabel}`, 52, 848, 610);
+    let dataUrl = '';
+    for (const quality of [0.72, 0.62, 0.52, 0.42]) {
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+      if (dataUrl.length < MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) return dataUrl;
+    }
+    scale *= 0.82;
+  }
+  throw new Error('O card ficou grande demais. Escolha outra foto e tente novamente.');
+}
+
+function updateWorkoutCardButtons() {
+  const ready = Boolean(pendingWorkoutCheckinPhoto) && !workoutCheckinPhotoCompressing;
+  const downloadButton = document.getElementById('download-workout-checkin-card');
+  const shareButton = document.getElementById('share-workout-checkin-card');
+  const publishButton = document.getElementById('save-workout-checkin-photo');
+  if (downloadButton) downloadButton.disabled = !ready;
+  if (shareButton) shareButton.disabled = !ready;
+  if (publishButton) {
+    publishButton.disabled = !ready || !authUser || !pendingWorkoutCheckinPostId ||
+      workoutCheckinPublishing || Boolean(workoutCheckinSaveError);
+  }
+}
+
+async function renderWorkoutPhotoTemplate() {
+  if (!pendingWorkoutPhotoSource) return;
+  const requestId = ++workoutPhotoRenderRequestId;
+  const status = document.getElementById('workout-checkin-photo-status');
+  const preview = document.getElementById('workout-checkin-photo-preview');
+  const error = document.getElementById('workout-checkin-error');
+  pendingWorkoutCheckinPhoto = '';
+  workoutCheckinPhotoCompressing = true;
+  updateWorkoutCardButtons();
+  if (status) status.textContent = 'Montando o card...';
+  if (error) {
+    error.textContent = '';
+    error.classList.add('hidden');
+  }
+  try {
+    const card = await buildWorkoutPhotoCard(pendingWorkoutPhotoSource, pendingWorkoutPhotoTemplate);
+    if (requestId !== workoutPhotoRenderRequestId) return;
+    pendingWorkoutCheckinPhoto = card;
+    if (preview) {
+      preview.innerHTML = `
+        <img src="${escapeAttr(card)}" alt="Prévia do card ${escapeAttr(pendingWorkoutCheckin?.workoutName || 'do treino')}" class="w-full rounded-xl object-cover" />
+        <button type="button" onclick="clearWorkoutCheckinPhoto()" class="mt-2 w-full text-xs font-bold text-rose-300">Remover foto</button>
+      `;
+    }
+    if (status) status.textContent = `Card pronto (${(card.length / 1024).toFixed(1)} KB).`;
+  } catch (renderError) {
+    if (requestId !== workoutPhotoRenderRequestId) return;
+    if (status) status.textContent = 'Não foi possível criar o card.';
+    if (error) {
+      error.textContent = renderError.message;
+      error.classList.remove('hidden');
+    }
+  } finally {
+    if (requestId === workoutPhotoRenderRequestId) {
+      workoutCheckinPhotoCompressing = false;
+      updateWorkoutCardButtons();
+    }
+  }
+}
+
+function selectWorkoutPhotoTemplate(templateId) {
+  if (!WORKOUT_PHOTO_TEMPLATES.some(template => template.id === templateId)) return;
+  pendingWorkoutPhotoTemplate = templateId;
+  renderWorkoutPhotoTemplate();
+}
+
 async function handleWorkoutCheckinPhoto(event) {
   const input = event.currentTarget;
   const file = input.files?.[0];
   if (!file) return;
 
   const status = document.getElementById('workout-checkin-photo-status');
-  const preview = document.getElementById('workout-checkin-photo-preview');
   const error = document.getElementById('workout-checkin-error');
-  const savePhotoButton = document.getElementById('save-workout-checkin-photo');
   pendingWorkoutCheckinPhoto = '';
+  pendingWorkoutPhotoSource = '';
+  const preview = document.getElementById('workout-checkin-photo-preview');
   if (preview) preview.innerHTML = '';
   if (status) status.textContent = 'Comprimindo foto...';
   if (error) {
@@ -1995,21 +2259,16 @@ async function handleWorkoutCheckinPhoto(event) {
   }
   input.disabled = true;
   workoutCheckinPhotoCompressing = true;
-  if (savePhotoButton) savePhotoButton.disabled = true;
+  updateWorkoutCardButtons();
 
   try {
-    pendingWorkoutCheckinPhoto = await compressWorkoutCheckinPhoto(file);
-    if (preview) {
-      preview.innerHTML = `
-        <img src="${escapeAttr(pendingWorkoutCheckinPhoto)}" alt="Prévia da foto do check-in" class="max-h-64 w-full rounded-xl object-cover" />
-        <button type="button" onclick="clearWorkoutCheckinPhoto()" class="mt-2 w-full text-xs font-bold text-rose-300">Remover foto</button>
-      `;
-    }
-    if (status) status.textContent = `Foto pronta (${(pendingWorkoutCheckinPhoto.length / 1024).toFixed(1)} KB).`;
-    if (savePhotoButton) savePhotoButton.disabled = !pendingWorkoutCheckinPostId || workoutCheckinPublishing;
+    pendingWorkoutPhotoSource = await compressWorkoutCheckinPhoto(file);
+    workoutCheckinPhotoCompressing = false;
+    await renderWorkoutPhotoTemplate();
   } catch (compressionError) {
     pendingWorkoutCheckinPhoto = '';
-    if (status) status.textContent = 'Você também pode publicar sem foto.';
+    pendingWorkoutPhotoSource = '';
+    if (status) status.textContent = 'Você também pode concluir sem foto.';
     if (error) {
       error.textContent = compressionError.message;
       error.classList.remove('hidden');
@@ -2017,20 +2276,80 @@ async function handleWorkoutCheckinPhoto(event) {
   } finally {
     input.disabled = false;
     workoutCheckinPhotoCompressing = false;
-    if (savePhotoButton) savePhotoButton.disabled = !pendingWorkoutCheckinPhoto || !pendingWorkoutCheckinPostId || workoutCheckinPublishing || Boolean(workoutCheckinSaveError);
+    updateWorkoutCardButtons();
+  }
+}
+
+function selectWorkoutCardBlob() {
+  const [metadata, encoded] = pendingWorkoutCheckinPhoto.split(',');
+  const mimeType = metadata.match(/data:([^;]+)/)?.[1] || 'image/jpeg';
+  const binary = atob(encoded);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return new Blob([bytes], { type: mimeType });
+}
+
+function getWorkoutCardFileName() {
+  const workoutName = (pendingWorkoutCheckin?.workoutName || 'treino')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
+  return `pump-it-${pendingWorkoutCheckin?.dateKey || getLocalDateKey(new Date())}-${workoutName || 'treino'}.jpg`;
+}
+
+function downloadWorkoutCheckinCard() {
+  if (!pendingWorkoutCheckinPhoto || workoutCheckinPhotoCompressing) return;
+  try {
+    const objectUrl = URL.createObjectURL(selectWorkoutCardBlob());
+    const link = document.createElement('a');
+    link.href = objectUrl;
+    link.download = getWorkoutCardFileName();
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+    showToast('Card salvo no dispositivo!', 'success');
+  } catch (downloadError) {
+    console.error('Erro ao salvar o card do treino:', downloadError);
+    showToast('Não foi possível salvar o card neste dispositivo.', 'error');
+  }
+}
+
+async function shareWorkoutCheckinCard() {
+  if (!pendingWorkoutCheckinPhoto || workoutCheckinPhotoCompressing) return;
+  try {
+    const blob = selectWorkoutCardBlob();
+    const file = new File([blob], getWorkoutCardFileName(), { type: blob.type });
+    const canShareFile = navigator.share &&
+      (!navigator.canShare || navigator.canShare({ files: [file] }));
+    if (!canShareFile) {
+      downloadWorkoutCheckinCard();
+      return;
+    }
+    await navigator.share({
+      files: [file],
+      title: `${pendingWorkoutCheckin.workoutName} • Pump It`,
+      text: `${pendingWorkoutCheckin.workoutName} • ${formatWorkoutCardNumber(pendingWorkoutCheckin.totalVolume)} kg de volume`
+    });
+  } catch (shareError) {
+    if (shareError.name === 'AbortError') return;
+    console.error('Erro ao compartilhar o card do treino:', shareError);
+    showToast('Não foi possível abrir o compartilhamento deste dispositivo.', 'error');
   }
 }
 
 function clearWorkoutCheckinPhoto() {
   pendingWorkoutCheckinPhoto = '';
+  pendingWorkoutPhotoSource = '';
+  workoutPhotoRenderRequestId += 1;
   const input = document.getElementById('workout-checkin-photo');
   const status = document.getElementById('workout-checkin-photo-status');
   const preview = document.getElementById('workout-checkin-photo-preview');
-  const savePhotoButton = document.getElementById('save-workout-checkin-photo');
   if (input) input.value = '';
   if (status) status.textContent = 'Você também pode concluir sem foto.';
   if (preview) preview.innerHTML = '';
-  if (savePhotoButton) savePhotoButton.disabled = true;
+  workoutCheckinPhotoCompressing = false;
+  updateWorkoutCardButtons();
 }
 
 async function createFinishedWorkoutCheckin() {
@@ -2095,20 +2414,20 @@ async function saveWorkoutCheckinPhoto() {
 
   try {
     await updatePublicWorkoutCheckinPhoto(appConfig.firebaseUrl, authUser, postId, photoDataUrl);
-    if (status) status.textContent = 'Foto anexada ao check-in.';
-    if (button) button.textContent = 'Foto salva';
+    if (status) status.textContent = 'Card publicado no check-in.';
+    if (button) button.textContent = 'Card publicado no feed';
     if (currentTab === 'checkins') loadPublicWorkoutCheckins();
-    showToast('Foto salva no check-in!', 'success');
+    showToast('Card publicado no feed!', 'success');
   } catch (saveError) {
-    console.error('Erro ao anexar foto ao check-in:', saveError);
-    if (status) status.textContent = 'Não foi possível salvar a foto.';
+    console.error('Erro ao publicar card no check-in:', saveError);
+    if (status) status.textContent = 'Não foi possível publicar o card.';
     if (error) {
-      error.textContent = `Falha ao anexar foto. Confira as regras publicCheckins. ${saveError.message}`;
+      error.textContent = `Falha ao publicar o card. Confira as regras publicCheckins. ${saveError.message}`;
       error.classList.remove('hidden');
     }
     if (button) {
       button.disabled = false;
-      button.textContent = 'Tentar salvar foto';
+      button.textContent = 'Tentar publicar card';
     }
   } finally {
     workoutCheckinPhotoSaving = false;
@@ -2119,6 +2438,10 @@ function dismissWorkoutCheckin() {
   if (workoutCheckinPublishing || workoutCheckinPhotoCompressing || workoutCheckinPhotoSaving) return;
   pendingWorkoutCheckin = null;
   pendingWorkoutCheckinPhoto = '';
+  pendingWorkoutPhotoSource = '';
+  pendingWorkoutPhotoDetails = null;
+  pendingWorkoutPhotoTemplate = 'complete';
+  workoutPhotoRenderRequestId += 1;
   pendingWorkoutCheckinPostId = null;
   workoutCheckinSaveError = '';
   closeModal();
@@ -4101,6 +4424,9 @@ Object.assign(window, {
   clearManualActivityPhoto,
   handleWorkoutCheckinPhoto,
   clearWorkoutCheckinPhoto,
+  selectWorkoutPhotoTemplate,
+  downloadWorkoutCheckinCard,
+  shareWorkoutCheckinCard,
   saveWorkoutCheckinPhoto,
   retryWorkoutCheckin,
   dismissWorkoutCheckin,
