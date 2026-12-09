@@ -221,15 +221,30 @@ let hasUnpushedLocalChanges = false;
 let localDataRevision = 0;
 let cloudSyncIntervalId = null;
 
-function getAccountData(source, profileKey = accountProfileKey) {
+function createAccountProfile(name = 'Meu perfil') {
+  const profile = JSON.parse(JSON.stringify(DEFAULT_DATA.profiles.raissa));
+  profile.name = name;
+  profile.nutrition.goal = {
+    objective: 'Manutenção',
+    calories: 2000,
+    protein: 150,
+    carbs: 250,
+    fat: 65
+  };
+  return profile;
+}
+
+function getAccountData(source, profileKey = accountProfileKey, profileName = 'Meu perfil') {
   const data = JSON.parse(JSON.stringify(DEFAULT_DATA));
-  if (!profileKey || !source?.profiles?.[profileKey]) return data;
+  if (!profileKey) return data;
+  const defaultProfile = createAccountProfile(profileName);
+  const sourceProfile = source?.profiles?.[profileKey] || defaultProfile;
   data.profiles[profileKey] = {
-    ...data.profiles[profileKey],
-    ...JSON.parse(JSON.stringify(source.profiles[profileKey])),
+    ...defaultProfile,
+    ...JSON.parse(JSON.stringify(sourceProfile)),
     nutrition: {
-      ...data.profiles[profileKey].nutrition,
-      ...(source.profiles[profileKey].nutrition || {})
+      ...defaultProfile.nutrition,
+      ...(sourceProfile.nutrition || {})
     }
   };
   data.sharedSplits = (source.sharedSplits || []).filter(split =>
@@ -240,6 +255,7 @@ function getAccountData(source, profileKey = accountProfileKey) {
 
 function hasUsefulProfileData(source, profileKey) {
   const profile = source?.profiles?.[profileKey];
+  const defaultProfile = DEFAULT_DATA.profiles[profileKey] || createAccountProfile();
   return Boolean(
     profile &&
     (Object.keys(profile.refs || {}).length ||
@@ -248,7 +264,7 @@ function hasUsefulProfileData(source, profileKey) {
       profile.nutrition?.meals?.length ||
       profile.nutrition?.dietPlan ||
       profile.nutrition?.chatHistory?.length ||
-      JSON.stringify(profile.nutrition?.goal) !== JSON.stringify(DEFAULT_DATA.profiles[profileKey].nutrition.goal) ||
+      JSON.stringify(profile.nutrition?.goal) !== JSON.stringify(defaultProfile.nutrition.goal) ||
       (source.sharedSplits || []).some(split => !split.owner || split.owner === 'shared' || split.owner === profileKey))
   );
 }
@@ -263,7 +279,7 @@ function isFirebaseConfigured() {
   );
 }
 
-async function loadAuthenticatedAccount(user, profileKey) {
+async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu perfil') {
   accountProfileKey = profileKey;
   appConfig.activeProfile = profileKey;
   pendingProfileAvatarDataUrl = null;
@@ -271,18 +287,21 @@ async function loadAuthenticatedAccount(user, profileKey) {
   profileAvatarCompressing = false;
   const cloudData = await syncPullFirebase(appConfig.firebaseUrl, user);
   if (cloudData && Array.isArray(cloudData.sharedSplits) && cloudData.profiles) {
-    appData = getAccountData(cloudData, profileKey);
+    appData = getAccountData(cloudData, profileKey, profileName);
   } else {
-    let source = hasUsefulProfileData(legacyLocalData, profileKey) ? legacyLocalData : null;
+    const isLegacyProfile = profileKey === 'bakkari' || profileKey === 'raissa';
+    let source = isLegacyProfile && hasUsefulProfileData(legacyLocalData, profileKey) ? legacyLocalData : null;
     let migrationWarning = '';
-    try {
-      const legacyCloudData = await syncPullLegacyFirebase(appConfig.firebaseUrl, user);
-      if (!source && legacyCloudData?.profiles) source = legacyCloudData;
-    } catch (error) {
-      console.warn('Não foi possível migrar dados antigos do Firebase:', error);
-      if (!source) migrationWarning = 'Não foi possível importar os dados antigos. Exporte o backup antes de prosseguir ou use Importar Backup nas Configurações.';
+    if (isLegacyProfile) {
+      try {
+        const legacyCloudData = await syncPullLegacyFirebase(appConfig.firebaseUrl, user);
+        if (!source && legacyCloudData?.profiles) source = legacyCloudData;
+      } catch (error) {
+        console.warn('Não foi possível migrar dados antigos do Firebase:', error);
+        if (!source) migrationWarning = 'Não foi possível importar os dados antigos. Exporte o backup antes de prosseguir ou use Importar Backup nas Configurações.';
+      }
     }
-    appData = getAccountData(source || DEFAULT_DATA, profileKey);
+    appData = getAccountData(source || DEFAULT_DATA, profileKey, profileName);
     await syncPushFirebase(appData, appConfig.firebaseUrl, user);
     if (migrationWarning) showToast(migrationWarning, 'error');
   }
@@ -299,7 +318,7 @@ async function handleAuthenticatedUser(user) {
   try {
     const profileKey = await loadAccountProfile(appConfig.firebaseUrl, user);
     authReady = true;
-    if (profileKey === 'bakkari' || profileKey === 'raissa') {
+    if (profileKey === 'bakkari' || profileKey === 'raissa' || profileKey === user.uid) {
       await loadAuthenticatedAccount(user, profileKey);
     } else {
       accountProfileKey = null;
@@ -361,15 +380,16 @@ function startFirebaseAuthListener() {
 async function assignAccountProfile(event) {
   event.preventDefault();
   if (!authUser) return;
-  const profileKey = document.getElementById('account-profile-key')?.value;
-  if (profileKey !== 'raissa') {
-    authError = 'A conta master Bakkari já está reservada. Esta conta pode ser vinculada somente ao perfil Raíssa.';
+  const profileName = document.getElementById('account-profile-name')?.value.trim();
+  if (!profileName || profileName.length > 40) {
+    authError = 'Informe um nome de perfil com até 40 caracteres.';
     renderApp();
     return;
   }
+  const profileKey = authUser.uid;
   try {
     await saveAccountProfile(appConfig.firebaseUrl, authUser, profileKey);
-    await loadAuthenticatedAccount(authUser, profileKey);
+    await loadAuthenticatedAccount(authUser, profileKey, profileName);
   } catch (error) {
     authError = 'Não foi possível configurar seu perfil. Confira as regras do Realtime Database.';
     accountProfileKey = null;
@@ -720,8 +740,38 @@ function getProfileCheckinsForDate(dateKey) {
   return [...localRecords, ...unlinkedPublicRecords];
 }
 
+function getWorkoutTotals(checkins) {
+  const uniqueCheckins = new Map();
+  checkins.forEach((checkin, index) => {
+    if (
+      checkin?.profileKey !== accountProfileKey ||
+      checkin.activityType !== 'musculacao'
+    ) return;
+    const id = checkin.postId || checkin.id || `${checkin.dateKey || ''}-${index}`;
+    if (!uniqueCheckins.has(id)) uniqueCheckins.set(id, checkin);
+  });
+  return [...uniqueCheckins.values()].reduce((totals, checkin) => {
+    totals.totalSets += Number(checkin.totalWorkingDone) || 0;
+    totals.totalVolume += Number(checkin.totalVolume) || 0;
+    totals.workouts += 1;
+    return totals;
+  }, { totalSets: 0, totalVolume: 0, workouts: 0 });
+}
+
+function updateWorkoutTotals(profile) {
+  profile.workoutTotals = getWorkoutTotals([
+    ...(Array.isArray(profile.checkins) ? profile.checkins : []),
+    ...calendarWorkoutCheckins,
+    ...publicWorkoutCheckins
+  ]);
+}
+
 function canEditCheckin(checkin) {
-  if (!authUser || checkin.profileKey !== accountProfileKey) return false;
+  if (
+    !authUser ||
+    checkin.profileKey !== accountProfileKey ||
+    checkin.dateKey !== getLocalDateKey(new Date())
+  ) return false;
   return checkin.uid === authUser.uid || (checkin.hasLocalHistory && !checkin.uid);
 }
 
@@ -749,7 +799,7 @@ function renderCheckinsView() {
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <span class="rounded-full bg-brand/15 px-2.5 py-1 text-[10px] font-bold text-brand">Check-in</span>
-              ${checkin.profileKey === accountProfileKey && checkin.uid === authUser?.uid
+              ${canEditCheckin(checkin)
                 ? `
                     <button type="button" onclick="openManualActivityCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-surface-850 px-3 py-1.5 text-[10px] font-bold text-brand">Editar</button>
                     <button type="button" onclick="confirmDeleteCheckin('${escapeAttr(checkin.id)}')" class="rounded-full bg-rose-500/10 px-3 py-1.5 text-[10px] font-bold text-rose-300">Excluir</button>
@@ -799,8 +849,8 @@ function renderCheckinsView() {
       const plannedWorkoutDone = plannedSplit && dayCheckins.some(checkin =>
         checkin.activityType === 'musculacao' && checkin.splitId === plannedSplit.id
       );
-      const completed = dayPlan === 'free' ? dayCheckins.length > 0 : Boolean(plannedWorkoutDone);
-      const missed = dayPlan && dayPlan !== 'free' && !completed && dateKey < todayKey;
+      const completed = dayCheckins.length > 0;
+      const missed = dayPlan && dayPlan !== 'free' && !plannedWorkoutDone && dateKey < todayKey;
       const isToday = dateKey === todayKey;
       const isSelected = dateKey === selectedCheckinDateKey;
       const status = completed ? '✓' : missed ? '×' : dayPlan === 'free' ? 'Livre' : dayPlan ? (isToday ? 'Hoje' : 'Plano') : '—';
@@ -820,6 +870,7 @@ function renderCheckinsView() {
     })
   ].join('');
   const selectedDate = new Date(`${selectedCheckinDateKey}T12:00:00`);
+  const isSelectedDateToday = selectedCheckinDateKey === todayKey;
   const selectedDayCheckins = getProfileCheckinsForDate(selectedCheckinDateKey);
   const selectedDayPlan = getWeeklySplitForDay(selectedDate.getDay());
   const selectedSplit = selectedDayPlan && selectedDayPlan !== 'free'
@@ -882,7 +933,9 @@ function renderCheckinsView() {
         <p class="text-xs font-extrabold text-white">${escapeHtml(selectedDate.toLocaleDateString('pt-BR', { dateStyle: 'full' }))}</p>
         <p class="mt-1 text-xs text-slate-300">${escapeHtml(selectedDayStatus)}</p>
         ${selectedActivityHtml}
-        <button onclick="openManualActivityCheckin()" class="mt-3 w-full rounded-full bg-brand/15 py-2.5 text-xs font-bold text-brand">+ Registrar atividade</button>
+        ${isSelectedDateToday
+          ? `<button onclick="openManualActivityCheckin()" class="mt-3 w-full rounded-full bg-brand/15 py-2.5 text-xs font-bold text-brand">+ Registrar atividade</button>`
+          : '<p class="mt-3 text-center text-[10px] text-slate-500">Check-ins só podem ser registrados na data de hoje.</p>'}
       </div>
       <p class="mt-3 text-[10px] text-slate-500">Atividades publicadas ficam visíveis no feed público.</p>
     </div>
@@ -932,8 +985,12 @@ function findCheckinForEditing(checkinId) {
 
 function openManualActivityCheckin(checkinId = null) {
   const existingCheckin = checkinId ? findCheckinForEditing(checkinId) : null;
+  if (!checkinId && selectedCheckinDateKey !== getLocalDateKey(new Date())) {
+    showToast('Só é possível registrar atividades na data de hoje.', 'error');
+    return;
+  }
   if (checkinId && (!existingCheckin || !canEditCheckin(existingCheckin))) {
-    showToast('Você só pode editar atividades do seu perfil.', 'error');
+    showToast('Só é possível editar atividades do seu perfil na data de hoje.', 'error');
     return;
   }
 
@@ -1050,6 +1107,10 @@ function clearManualActivityPhoto() {
 async function saveManualActivityCheckin(event) {
   event.preventDefault();
   if (!authUser || !accountProfileKey || manualActivityCheckinSaving || manualActivityPhotoCompressing) return;
+  if (!manualActivityCheckinEditingId && selectedCheckinDateKey !== getLocalDateKey(new Date())) {
+    showToast('Só é possível registrar atividades na data de hoje.', 'error');
+    return;
+  }
 
   const activityType = document.getElementById('manual-activity-type').value;
   const durationHours = Number(document.getElementById('manual-activity-hours').value);
@@ -1083,7 +1144,7 @@ async function saveManualActivityCheckin(event) {
     !canEditCheckin(existingCheckin)
   )) {
     if (error) {
-      error.textContent = 'Esta atividade não está mais disponível para edição.';
+      error.textContent = 'Só é possível editar atividades do seu perfil na data de hoje.';
       error.classList.remove('hidden');
     }
     return;
@@ -1155,6 +1216,7 @@ async function saveManualActivityCheckin(event) {
       );
       if (historyIndex < 0) profile.checkins.push(savedCheckin);
       else profile.checkins[historyIndex] = savedCheckin;
+      updateWorkoutTotals(profile);
       await saveData(true);
     }
     pendingManualActivityCheckinPostId = null;
@@ -1242,6 +1304,7 @@ async function deleteCheckin(checkinId) {
       profile.checkins = profile.checkins.filter(item =>
         !localIds.has(item.id) && !localIds.has(item.postId)
       );
+      updateWorkoutTotals(profile);
       await saveData(true);
     }
 
@@ -1266,7 +1329,12 @@ function updateHeaderAndNavUI() {
   const btnB = document.getElementById('btn-profile-bakkari');
   const btnR = document.getElementById('btn-profile-raissa');
   const profileSwitcher = document.getElementById('profile-switcher');
-  if (profileSwitcher) profileSwitcher.classList.toggle('hidden', !authUser || !accountProfileKey);
+  if (profileSwitcher) {
+    profileSwitcher.classList.toggle(
+      'hidden',
+      !authUser || !['bakkari', 'raissa'].includes(accountProfileKey)
+    );
+  }
 
   if (btnB && btnR) {
     btnB.className = `px-4 py-1.5 rounded-full text-xs font-extrabold transition-all min-h-[34px] flex items-center gap-1.5 ${
@@ -1275,8 +1343,8 @@ function updateHeaderAndNavUI() {
     btnR.className = `px-4 py-1.5 rounded-full text-xs font-extrabold transition-all min-h-[34px] flex items-center gap-1.5 ${
       !isBakkari ? 'bg-brand text-slate-950 shadow-md shadow-emerald-500/20' : 'text-slate-400 hover:text-white'
     }`;
-    btnB.classList.toggle('hidden', accountProfileKey === 'raissa');
-    btnR.classList.toggle('hidden', accountProfileKey === 'bakkari');
+    btnB.classList.toggle('hidden', accountProfileKey !== 'bakkari');
+    btnR.classList.toggle('hidden', accountProfileKey !== 'raissa');
     const activeProfileButton = accountProfileKey === 'bakkari' ? btnB : btnR;
     if (activeProfileButton && authUser) {
       const profile = getProfile();
@@ -1516,6 +1584,7 @@ function ensureActiveSession(split) {
     splitId: split.id,
     splitName: split.name,
     startedAt: Date.now(),
+    dateKey: getLocalDateKey(new Date()),
     exercises: exercisesState
   };
   savePersistedState(appData, appConfig);
@@ -1525,6 +1594,14 @@ function ensureActiveSession(split) {
 function startWorkoutSession() {
   const split = getSelectedSplit();
   if (!split) return;
+  const activeSession = getProfile().activeSession;
+  const todayKey = getLocalDateKey(new Date());
+  const activeSessionDate = activeSession?.dateKey ||
+    (activeSession?.startedAt ? getLocalDateKey(new Date(activeSession.startedAt)) : null);
+  if (activeSession && activeSessionDate !== todayKey) {
+    showToast('Este treino foi iniciado em outro dia e não pode mais ser editado.', 'error');
+    return;
+  }
   ensureActiveSession(split);
   saveData(true);
   renderApp();
@@ -1534,6 +1611,13 @@ function startWorkoutSession() {
 function updateSetField(exId, type, idx, field, rawVal) {
   const split = getSelectedSplit();
   if (!split) return;
+  const activeSession = getProfile().activeSession;
+  const sessionDate = activeSession?.dateKey ||
+    (activeSession?.startedAt ? getLocalDateKey(new Date(activeSession.startedAt)) : null);
+  if (!activeSession || sessionDate !== getLocalDateKey(new Date())) {
+    showToast('Só é possível editar o treino iniciado hoje.', 'error');
+    return;
+  }
   const session = ensureActiveSession(split);
   const list = session.exercises[exId]?.[type];
   if (!list || !list[idx] || list[idx].done) return;
@@ -1552,6 +1636,13 @@ function updateSetField(exId, type, idx, field, rawVal) {
 function toggleSetDone(exId, type, idx) {
   const split = getSelectedSplit();
   if (!split) return;
+  const activeSession = getProfile().activeSession;
+  const sessionDate = activeSession?.dateKey ||
+    (activeSession?.startedAt ? getLocalDateKey(new Date(activeSession.startedAt)) : null);
+  if (!activeSession || sessionDate !== getLocalDateKey(new Date())) {
+    showToast('Só é possível editar o treino iniciado hoje.', 'error');
+    return;
+  }
   const session = ensureActiveSession(split);
   const list = session.exercises[exId]?.[type];
   if (!list || !list[idx]) return;
@@ -1582,9 +1673,15 @@ function finishWorkoutSession() {
   if (!split || !profile.activeSession) return;
 
   const session = profile.activeSession;
+  const today = getLocalDateKey(new Date());
+  const sessionDate = session.dateKey ||
+    (session.startedAt ? getLocalDateKey(new Date(session.startedAt)) : null);
+  if (sessionDate !== today) {
+    showToast('Este treino foi iniciado em outro dia e não pode mais ser finalizado.', 'error');
+    return;
+  }
   const durationSeconds = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
   const durationMin = Math.max(1, Math.round(durationSeconds / 60));
-  const today = new Date().toISOString().slice(0, 10);
 
   let totalWorkingDone = 0;
   let totalVolume = 0;
@@ -1628,11 +1725,6 @@ function finishWorkoutSession() {
     progressItems.push({ name: ex.name, weight: bestSet.weight, reps: bestSet.reps, badge });
   });
 
-  profile.activeSession = null;
-  appConfig.activeExerciseIndex = 0;
-  stopTimer();
-  saveData(true);
-  renderApp();
   pendingWorkoutCheckin = totalWorkingDone > 0 ? {
     profileKey: accountProfileKey,
     profileName: profile.name,
@@ -1647,6 +1739,21 @@ function finishWorkoutSession() {
     createdAt: Date.now()
   } : null;
   pendingWorkoutCheckinPostId = pendingWorkoutCheckin ? makePublicCheckinId() : null;
+  if (pendingWorkoutCheckin) {
+    if (!Array.isArray(profile.checkins)) profile.checkins = [];
+    profile.checkins.push({
+      ...pendingWorkoutCheckin,
+      id: pendingWorkoutCheckinPostId,
+      postId: pendingWorkoutCheckinPostId,
+      uid: authUser?.uid
+    });
+    updateWorkoutTotals(profile);
+  }
+  profile.activeSession = null;
+  appConfig.activeExerciseIndex = 0;
+  stopTimer();
+  saveData(true);
+  renderApp();
   pendingWorkoutCheckinPhoto = '';
   workoutCheckinPublishing = false;
   workoutCheckinPhotoSaving = false;
@@ -1670,7 +1777,7 @@ function finishWorkoutSession() {
     <div class="text-center mb-4">
       <div class="w-12 h-12 rounded-2xl bg-brand/15 text-brand flex items-center justify-center text-2xl mx-auto mb-2">🏆</div>
       <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Sessão Finalizada • ${profile.name}</span>
-      <h3 class="font-display text-xl font-black text-white">${escapeHtml(split.name)} Concluído</h3>
+      <h3 class="font-display text-xl font-black text-white">Parabéns! ${escapeHtml(split.name)} concluído</h3>
     </div>
 
     <div class="grid grid-cols-3 gap-2 mb-4 text-center">
@@ -1687,6 +1794,23 @@ function finishWorkoutSession() {
         <span class="font-display text-sm font-black text-white">${Math.round(totalVolume)} kg</span>
       </div>
     </div>
+
+    ${pendingWorkoutCheckin ? (() => {
+      const workoutRecords = [
+            ...(Array.isArray(profile.checkins) ? profile.checkins : []),
+        ...calendarWorkoutCheckins,
+        ...publicWorkoutCheckins
+      ];
+      const totals = profile.workoutTotals || getWorkoutTotals(workoutRecords);
+          const todayTotals = getWorkoutTotals(workoutRecords.filter(checkin => checkin?.dateKey === today));
+      return `
+        <div class="mb-4 rounded-2xl border border-brand/25 bg-brand/10 p-3 text-center">
+          <p class="text-xs font-extrabold text-white">Você mandou muito bem! 💪</p>
+          <p class="mt-1 text-[11px] text-slate-300">Hoje: ${todayTotals.totalSets} séries • ${Math.round(todayTotals.totalVolume).toLocaleString('pt-BR')} kg levantados</p>
+          <p class="mt-1 text-[11px] text-brand">Acumulado registrado: ${totals.totalSets} séries • ${Math.round(totals.totalVolume).toLocaleString('pt-BR')} kg</p>
+        </div>
+      `;
+    })() : ''}
 
     <div class="bg-surface-950/80 border subtle-border rounded-2xl p-3 mb-4 max-h-56 overflow-y-auto">
       <h4 class="text-[11px] font-bold uppercase tracking-wider text-slate-400 mb-1.5">Resumo & Progressos</h4>
@@ -3564,12 +3688,13 @@ function renderAccountProfileSetup() {
   return `
     <section class="max-w-md mx-auto pt-10 fade-in">
       <div class="glass-card rounded-3xl p-5 space-y-4">
-        <h2 class="font-display text-xl font-black text-white">Vincule seu perfil</h2>
+        <h2 class="font-display text-xl font-black text-white">Crie seu perfil</h2>
         ${authError ? `<p role="alert" class="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">${escapeHtml(authError)}</p>` : ''}
-        <p class="text-sm text-slate-300">Esta conta (${escapeHtml(authUser?.email || 'conectada')}) será vinculada ao perfil Raíssa. A conta master Bakkari é reservada e não pode ser reivindicada por uma nova conta.</p>
+        <p class="text-sm text-slate-300">Sua conta terá um perfil próprio e dados de treino e dieta separados dos perfis de Bakkari e Raíssa.</p>
         <form onsubmit="assignAccountProfile(event)" class="space-y-4">
-          <input type="hidden" id="account-profile-key" value="raissa" />
-          <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">Vincular e carregar meus dados</button>
+          <label for="account-profile-name" class="block text-xs font-bold text-slate-300">Nome de exibição</label>
+          <input id="account-profile-name" type="text" required maxlength="40" value="${escapeAttr(authUser?.displayName || authUser?.email?.split('@')[0] || '')}" placeholder="Como quer aparecer no app?" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none focus:border-brand" />
+          <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">Criar meu perfil</button>
         </form>
       </div>
     </section>

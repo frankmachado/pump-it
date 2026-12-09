@@ -9,8 +9,8 @@
           ".write": "auth != null && auth.uid === $uid"
         },
         "profileKey": {
-          ".write": "auth != null && auth.uid === $uid && ((!data.exists() && newData.val() === 'raissa') || (data.exists() && newData.exists() && newData.val() === data.val()))",
-          ".validate": "newData.val() === data.val() || (!data.exists() && newData.val() === 'raissa')"
+          ".write": "auth != null && auth.uid === $uid && ((!data.exists() && newData.val() === auth.uid) || (data.exists() && newData.exists() && newData.val() === data.val()))",
+          ".validate": "newData.val() === data.val() || (!data.exists() && newData.val() === auth.uid)"
         }
       }
     },
