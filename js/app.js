@@ -2048,6 +2048,7 @@ function renderFirebaseConfigFields(prefix) {
 }
 
 function renderLoginView() {
+  const firebaseConfigured = isFirebaseConfigured();
   return `
     <section class="max-w-md mx-auto space-y-4 fade-in">
       <div class="text-center pt-8 pb-2">
@@ -2057,7 +2058,7 @@ function renderLoginView() {
       </div>
 
       ${authError ? `<p role="alert" class="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">${escapeHtml(authError)}</p>` : ''}
-      ${!isFirebaseConfigured() ? `
+      ${!firebaseConfigured ? `
         <details open class="glass-card rounded-3xl p-4">
           <summary class="cursor-pointer text-sm font-bold text-brand">Configurar projeto Firebase</summary>
           <p class="text-xs text-slate-400 my-3">No Firebase Console, ative E-mail/senha, Google e Apple em Authentication, autorize o domínio publicado e crie o Realtime Database. Copie os dados do app Web abaixo. Faça backup dos dados antigos antes de aplicar as regras de database.rules.json.</p>
@@ -2068,22 +2069,23 @@ function renderLoginView() {
         </details>
       ` : ''}
 
-      ${isFirebaseConfigured() ? `
-        <div class="glass-card rounded-3xl p-4 space-y-3">
-          <div class="flex gap-2">
-            <button type="button" onclick="setAuthMode('signin')" class="flex-1 py-2.5 rounded-full ${authMode === 'signin' ? 'bg-brand text-slate-950' : 'bg-surface-850 text-slate-300'} text-xs font-bold">Entrar</button>
-            <button type="button" onclick="setAuthMode('signup')" class="flex-1 py-2.5 rounded-full ${authMode === 'signup' ? 'bg-brand text-slate-950' : 'bg-surface-850 text-slate-300'} text-xs font-bold">Criar conta</button>
-          </div>
-          <form onsubmit="submitEmailAuth(event)" class="space-y-3">
-            <input id="auth-email" type="email" required autocomplete="email" placeholder="E-mail" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-sm text-white outline-none" />
-            <input id="auth-password" type="password" required minlength="6" autocomplete="${authMode === 'signup' ? 'new-password' : 'current-password'}" placeholder="Senha (mínimo 6 caracteres)" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-sm text-white outline-none" />
-            <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">${authMode === 'signup' ? 'Criar conta com e-mail' : 'Entrar com e-mail'}</button>
-          </form>
-          ${authMode === 'signin' ? `<button type="button" onclick="resetAccountPassword()" class="w-full text-xs text-slate-400 underline">Esqueci minha senha</button>` : ''}
-          <div class="flex items-center gap-3 text-[10px] uppercase tracking-wider text-slate-500"><span class="h-px flex-1 bg-white/10"></span>ou continuar com<span class="h-px flex-1 bg-white/10"></span></div>
-          <button type="button" onclick="signInWithProvider('google')" class="w-full py-3 rounded-full bg-white text-slate-900 font-bold text-sm">Continuar com Google</button>
-          <button type="button" onclick="signInWithProvider('apple')" class="w-full py-3 rounded-full bg-black border border-white/20 text-white font-bold text-sm">Continuar com Apple</button>
+      <div class="glass-card rounded-3xl p-4 space-y-3">
+        <div class="flex gap-2">
+          <button type="button" onclick="setAuthMode('signin')" class="flex-1 py-2.5 rounded-full ${authMode === 'signin' ? 'bg-brand text-slate-950' : 'bg-surface-850 text-slate-300'} text-xs font-bold">Entrar</button>
+          <button type="button" onclick="setAuthMode('signup')" class="flex-1 py-2.5 rounded-full ${authMode === 'signup' ? 'bg-brand text-slate-950' : 'bg-surface-850 text-slate-300'} text-xs font-bold">Criar conta</button>
         </div>
+        <form onsubmit="submitEmailAuth(event)" class="space-y-3">
+          <input id="auth-email" type="email" required autocomplete="email" placeholder="E-mail" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-sm text-white outline-none" />
+          <input id="auth-password" type="password" required minlength="6" autocomplete="${authMode === 'signup' ? 'new-password' : 'current-password'}" placeholder="Senha (mínimo 6 caracteres)" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-sm text-white outline-none" />
+          <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">${authMode === 'signup' ? 'Criar conta com e-mail' : 'Entrar com e-mail'}</button>
+        </form>
+        ${authMode === 'signin' ? `<button type="button" onclick="resetAccountPassword()" class="w-full text-xs text-slate-400 underline">Esqueci minha senha</button>` : ''}
+        <div class="flex items-center gap-3 text-[10px] uppercase tracking-wider text-slate-500"><span class="h-px flex-1 bg-white/10"></span>ou continuar com<span class="h-px flex-1 bg-white/10"></span></div>
+        <button type="button" onclick="signInWithProvider('google')" ${firebaseConfigured ? '' : 'disabled'} class="w-full py-3 rounded-full bg-white text-slate-900 font-bold text-sm disabled:opacity-40">G &nbsp; Continuar com Google</button>
+        <button type="button" onclick="signInWithProvider('apple')" ${firebaseConfigured ? '' : 'disabled'} class="w-full py-3 rounded-full bg-black border border-white/20 text-white font-bold text-sm disabled:opacity-40">🍎 &nbsp; Continuar com Apple</button>
+        ${!firebaseConfigured ? '<p class="text-center text-[11px] text-amber-300">Crie e configure o projeto Firebase acima para habilitar o login.</p>' : ''}
+      </div>
+      ${firebaseConfigured ? `
         <details class="text-center text-xs text-slate-500">
           <summary class="cursor-pointer">Configuração Firebase</summary>
           <form onsubmit="saveFirebaseAuthSettings(event)" class="glass-card text-left rounded-3xl p-4 mt-3 space-y-2">
