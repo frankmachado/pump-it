@@ -12,6 +12,8 @@ import {
   authenticateWithProvider,
   requestPasswordReset,
   signOutFirebase,
+  fetchPublicWorkoutCheckins,
+  savePublicWorkoutCheckin,
   callGeminiApi,
   parseAiJson,
   buildLocalFallbackPlan,
@@ -32,6 +34,15 @@ let stopWatchingAuth = null;
 let aiLoading = false;
 let lastPhotoAnalysis = null;
 let lastPhotoPreview = null;
+let publicWorkoutCheckins = [];
+let publicCheckinsLoading = false;
+let publicCheckinsError = '';
+let publicCheckinsRequestId = 0;
+let pendingWorkoutCheckin = null;
+let pendingWorkoutCheckinPhoto = '';
+let workoutCheckinPublishing = false;
+let workoutCheckinPhotoCompressing = false;
+const MAX_CHECKIN_PHOTO_DATA_URL_LENGTH = 120 * 1024;
 
 let timerState = {
   active: false,
@@ -451,7 +462,101 @@ function switchProfile(profileKey) {
 
 function setTab(tab) {
   currentTab = tab;
+  if (tab === 'checkins') {
+    loadPublicWorkoutCheckins();
+  } else {
+    renderApp();
+  }
+}
+
+async function loadPublicWorkoutCheckins() {
+  const requestId = ++publicCheckinsRequestId;
+  publicCheckinsLoading = true;
+  publicCheckinsError = '';
   renderApp();
+
+  try {
+    const records = await fetchPublicWorkoutCheckins(appConfig.firebaseUrl);
+    if (requestId !== publicCheckinsRequestId) return;
+    publicWorkoutCheckins = Object.entries(records)
+      .filter(([, record]) => record && typeof record === 'object')
+      .map(([id, record]) => ({ ...record, id }))
+      .sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
+  } catch (error) {
+    if (requestId !== publicCheckinsRequestId) return;
+    publicCheckinsError = 'Não foi possível carregar o feed. Confira as regras publicCheckins do Realtime Database.';
+    console.error('Erro ao carregar check-ins públicos:', error);
+  } finally {
+    if (requestId === publicCheckinsRequestId) {
+      publicCheckinsLoading = false;
+      renderApp();
+    }
+  }
+}
+
+function refreshPublicWorkoutCheckins() {
+  loadPublicWorkoutCheckins();
+}
+
+function renderCheckinsView() {
+  const cardsHtml = publicWorkoutCheckins.map(checkin => {
+    const date = new Date(Number(checkin.createdAt));
+    const dateLabel = Number.isNaN(date.getTime()) ? '' : date.toLocaleString('pt-BR', {
+      dateStyle: 'short',
+      timeStyle: 'short'
+    });
+    return `
+      <article class="glass-card rounded-3xl overflow-hidden">
+        ${checkin.photoDataUrl ? `
+          <img src="${escapeAttr(checkin.photoDataUrl)}" alt="Foto do treino de ${escapeAttr(checkin.profileName || 'usuário')}" loading="lazy" class="w-full max-h-[28rem] object-cover bg-surface-950" />
+        ` : ''}
+        <div class="p-4">
+          <div class="flex items-start justify-between gap-3 mb-3">
+            <div class="min-w-0">
+              <p class="text-sm font-extrabold text-white">${escapeHtml(checkin.profileName || 'Treino concluído')}</p>
+              <p class="text-[11px] text-slate-400">${escapeHtml(dateLabel)}</p>
+            </div>
+            <span class="shrink-0 rounded-full bg-brand/15 px-2.5 py-1 text-[10px] font-bold text-brand">Check-in</span>
+          </div>
+          <h3 class="font-display text-lg font-black text-white">${escapeHtml(checkin.workoutName || 'Treino')}</h3>
+          <div class="mt-3 grid grid-cols-3 gap-2 text-center">
+            <div class="rounded-xl bg-surface-950 p-2">
+              <span class="block text-[10px] text-slate-400">Duração</span>
+              <span class="text-xs font-bold text-white">${Number(checkin.durationMin) || 0} min</span>
+            </div>
+            <div class="rounded-xl bg-surface-950 p-2">
+              <span class="block text-[10px] text-slate-400">Séries</span>
+              <span class="text-xs font-bold text-white">${Number(checkin.totalWorkingDone) || 0}</span>
+            </div>
+            <div class="rounded-xl bg-surface-950 p-2">
+              <span class="block text-[10px] text-slate-400">Volume</span>
+              <span class="text-xs font-bold text-white">${Number(checkin.totalVolume) || 0} kg</span>
+            </div>
+          </div>
+        </div>
+      </article>
+    `;
+  }).join('');
+
+  return `
+    <div class="mb-4 flex items-center justify-between gap-3">
+      <div>
+        <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Comunidade</span>
+        <h2 class="font-display text-2xl font-black text-white">Foto do Dia</h2>
+      </div>
+      <button onclick="refreshPublicWorkoutCheckins()" class="rounded-full bg-surface-850 px-4 py-2 text-xs font-bold text-brand">Atualizar</button>
+    </div>
+    <p class="mb-4 text-xs text-slate-400">Os check-ins publicados ficam visíveis no feed público.</p>
+    ${publicCheckinsLoading ? '<p class="py-8 text-center text-sm text-slate-400">Carregando check-ins...</p>' : ''}
+    ${publicCheckinsError ? `<p role="alert" class="mb-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">${escapeHtml(publicCheckinsError)}</p>` : ''}
+    ${!publicCheckinsLoading && !publicCheckinsError && publicWorkoutCheckins.length === 0 ? `
+      <div class="glass-card rounded-3xl p-6 text-center">
+        <p class="text-sm font-bold text-white">Ainda não há check-ins.</p>
+        <p class="mt-1 text-xs text-slate-400">Ao finalizar um treino, você poderá publicar o resumo e uma foto opcional.</p>
+      </div>
+    ` : ''}
+    <div class="space-y-4">${cardsHtml}</div>
+  `;
 }
 
 function updateHeaderAndNavUI() {
@@ -817,6 +922,17 @@ function finishWorkoutSession() {
   stopTimer();
   saveData(true);
   renderApp();
+  pendingWorkoutCheckin = {
+    profileKey: accountProfileKey,
+    profileName: profile.name,
+    workoutName: split.name,
+    durationMin,
+    totalWorkingDone,
+    totalVolume: Math.round(totalVolume),
+    createdAt: Date.now()
+  };
+  pendingWorkoutCheckinPhoto = '';
+  workoutCheckinPublishing = false;
 
   const itemsHtml = progressItems.length > 0
     ? progressItems.map(item => `
@@ -859,10 +975,164 @@ function finishWorkoutSession() {
       ${itemsHtml}
     </div>
 
-    <button onclick="closeModal()" class="w-full py-3.5 rounded-full bg-brand text-slate-950 font-display font-black text-xs">
-      Concluir e Fechar
+    <div class="rounded-2xl border border-brand/25 bg-surface-950/70 p-3 mb-4">
+      <h4 class="text-xs font-extrabold text-white">📸 Foto do dia e check-in</h4>
+      <p class="mt-1 text-[11px] text-slate-400">Adicione uma foto opcional e publique o resumo deste treino no feed público.</p>
+      <label for="workout-checkin-photo" class="mt-3 block cursor-pointer rounded-xl bg-surface-850 px-4 py-3 text-center text-xs font-bold text-brand">
+        Escolher ou tirar foto
+      </label>
+      <input id="workout-checkin-photo" type="file" accept="image/*" capture="environment" onchange="handleWorkoutCheckinPhoto(event)" class="hidden" />
+      <p id="workout-checkin-photo-status" class="mt-2 text-center text-[11px] text-slate-400">Você também pode publicar sem foto.</p>
+      <div id="workout-checkin-photo-preview" class="mt-3"></div>
+      <p id="workout-checkin-error" role="alert" class="mt-2 hidden text-xs text-rose-300"></p>
+      <button id="publish-workout-checkin" onclick="publishWorkoutCheckin()" class="mt-3 w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950">
+        Publicar check-in
+      </button>
+    </div>
+
+    <button onclick="dismissWorkoutCheckin()" class="w-full rounded-full bg-surface-850 py-3.5 text-xs font-bold text-slate-300">
+      Concluir sem publicar
     </button>
   `);
+}
+
+function loadWorkoutCheckinImage(file) {
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    const objectUrl = URL.createObjectURL(file);
+    image.onload = () => {
+      URL.revokeObjectURL(objectUrl);
+      resolve(image);
+    };
+    image.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
+      reject(new Error('Não foi possível abrir esta imagem.'));
+    };
+    image.src = objectUrl;
+  });
+}
+
+async function compressWorkoutCheckinPhoto(file) {
+  if (file.type && !file.type.startsWith('image/')) throw new Error('Selecione um arquivo de imagem.');
+
+  const image = await loadWorkoutCheckinImage(file);
+  const originalWidth = image.naturalWidth;
+  const originalHeight = image.naturalHeight;
+  if (!originalWidth || !originalHeight) throw new Error('A imagem selecionada está inválida.');
+
+  const canvas = document.createElement('canvas');
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Este navegador não permite processar a imagem.');
+
+  let scale = Math.min(1, 720 / originalWidth);
+  for (let attempt = 0; attempt < 20; attempt++) {
+    canvas.width = Math.max(1, Math.floor(originalWidth * scale));
+    canvas.height = Math.max(1, Math.floor(originalHeight * scale));
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+    if (dataUrl.length < MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) return dataUrl;
+    scale *= 0.8;
+  }
+  throw new Error('A foto não pôde ser reduzida para menos de 120 KB. Escolha outra imagem.');
+}
+
+async function handleWorkoutCheckinPhoto(event) {
+  const input = event.currentTarget;
+  const file = input.files?.[0];
+  if (!file) return;
+
+  const status = document.getElementById('workout-checkin-photo-status');
+  const preview = document.getElementById('workout-checkin-photo-preview');
+  const error = document.getElementById('workout-checkin-error');
+  const publishButton = document.getElementById('publish-workout-checkin');
+  pendingWorkoutCheckinPhoto = '';
+  if (preview) preview.innerHTML = '';
+  if (status) status.textContent = 'Comprimindo foto...';
+  if (error) {
+    error.textContent = '';
+    error.classList.add('hidden');
+  }
+  input.disabled = true;
+  workoutCheckinPhotoCompressing = true;
+  if (publishButton) publishButton.disabled = true;
+
+  try {
+    pendingWorkoutCheckinPhoto = await compressWorkoutCheckinPhoto(file);
+    if (preview) {
+      preview.innerHTML = `
+        <img src="${escapeAttr(pendingWorkoutCheckinPhoto)}" alt="Prévia da foto do check-in" class="max-h-64 w-full rounded-xl object-cover" />
+        <button type="button" onclick="clearWorkoutCheckinPhoto()" class="mt-2 w-full text-xs font-bold text-rose-300">Remover foto</button>
+      `;
+    }
+    if (status) status.textContent = `Foto pronta (${(pendingWorkoutCheckinPhoto.length / 1024).toFixed(1)} KB).`;
+  } catch (compressionError) {
+    pendingWorkoutCheckinPhoto = '';
+    if (status) status.textContent = 'Você também pode publicar sem foto.';
+    if (error) {
+      error.textContent = compressionError.message;
+      error.classList.remove('hidden');
+    }
+  } finally {
+    input.disabled = false;
+    workoutCheckinPhotoCompressing = false;
+    if (publishButton) publishButton.disabled = workoutCheckinPublishing;
+  }
+}
+
+function clearWorkoutCheckinPhoto() {
+  pendingWorkoutCheckinPhoto = '';
+  const input = document.getElementById('workout-checkin-photo');
+  const status = document.getElementById('workout-checkin-photo-status');
+  const preview = document.getElementById('workout-checkin-photo-preview');
+  if (input) input.value = '';
+  if (status) status.textContent = 'Você também pode publicar sem foto.';
+  if (preview) preview.innerHTML = '';
+}
+
+async function publishWorkoutCheckin() {
+  if (!pendingWorkoutCheckin || !authUser || workoutCheckinPublishing || workoutCheckinPhotoCompressing) return;
+
+  const button = document.getElementById('publish-workout-checkin');
+  const error = document.getElementById('workout-checkin-error');
+  workoutCheckinPublishing = true;
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Publicando...';
+  }
+  if (error) {
+    error.textContent = '';
+    error.classList.add('hidden');
+  }
+
+  try {
+    const checkin = { ...pendingWorkoutCheckin };
+    if (pendingWorkoutCheckinPhoto) checkin.photoDataUrl = pendingWorkoutCheckinPhoto;
+    await savePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, checkin);
+    pendingWorkoutCheckin = null;
+    pendingWorkoutCheckinPhoto = '';
+    workoutCheckinPublishing = false;
+    closeModal();
+    showToast('Check-in publicado!', 'success');
+    setTab('checkins');
+  } catch (publishError) {
+    console.error('Erro ao publicar check-in:', publishError);
+    workoutCheckinPublishing = false;
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Tentar publicar novamente';
+    }
+    if (error) {
+      error.textContent = `Não foi possível publicar. Confira as regras publicCheckins do Firebase. ${publishError.message}`;
+      error.classList.remove('hidden');
+    }
+  }
+}
+
+function dismissWorkoutCheckin() {
+  if (workoutCheckinPublishing || workoutCheckinPhotoCompressing) return;
+  pendingWorkoutCheckin = null;
+  pendingWorkoutCheckinPhoto = '';
+  closeModal();
 }
 
 function renderTreinarView() {
@@ -2242,6 +2512,7 @@ function renderApp() {
   else if (currentTab === 'fichas') mainEl.innerHTML = renderFichasView();
   else if (currentTab === 'dieta') mainEl.innerHTML = renderDietaView();
   else if (currentTab === 'evolucao') mainEl.innerHTML = renderEvolucaoView();
+  else if (currentTab === 'checkins') mainEl.innerHTML = renderCheckinsView();
   else if (currentTab === 'config') mainEl.innerHTML = renderConfigView();
 }
 
@@ -2277,6 +2548,11 @@ Object.assign(window, {
   sendCoachChatMessage,
   clearCoachChat,
   selectChartExercise,
+  refreshPublicWorkoutCheckins,
+  handleWorkoutCheckinPhoto,
+  clearWorkoutCheckinPhoto,
+  publishWorkoutCheckin,
+  dismissWorkoutCheckin,
   saveGeneralSettings,
   saveFirebaseAuthSettings,
   assignAccountProfile,

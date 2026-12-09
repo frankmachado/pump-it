@@ -10,6 +10,35 @@
           ".validate": "newData.val() === 'bakkari' || newData.val() === 'raissa'"
         }
       }
+    },
+    "publicCheckins": {
+      ".read": true,
+      ".indexOn": ["createdAt"],
+      "$postId": {
+        ".write": "auth != null && !data.exists() && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val()",
+        ".validate": "newData.hasChildren(['profileKey', 'profileName', 'workoutName', 'durationMin', 'totalWorkingDone', 'totalVolume', 'createdAt']) && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val() && ((newData.child('profileKey').val() === 'bakkari' && newData.child('profileName').val() === 'Bakkari') || (newData.child('profileKey').val() === 'raissa' && newData.child('profileName').val() === 'Raíssa'))",
+        "profileName": {
+          ".validate": "newData.isString() && newData.val().length <= 40"
+        },
+        "workoutName": {
+          ".validate": "newData.isString() && newData.val().length <= 80"
+        },
+        "durationMin": {
+          ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 1440"
+        },
+        "totalWorkingDone": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000"
+        },
+        "totalVolume": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 10000000"
+        },
+        "createdAt": {
+          ".validate": "newData.isNumber() && newData.val() > 0"
+        },
+        "photoDataUrl": {
+          ".validate": "newData.isString() && newData.val().length < 122880"
+        }
+      }
     }
   }
 }

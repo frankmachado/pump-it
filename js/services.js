@@ -115,9 +115,13 @@ export function getCleanFirebaseUrl(firebaseUrl) {
 }
 
 function getFirebaseUserUrl(firebaseUrl, uid, path, token) {
-  const root = (firebaseUrl || '').trim().replace(/\/+$/, '').replace(/\/pump_it_shared\.json$/i, '').replace(/\.json$/i, '');
+  const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !uid || !token) throw new Error('Firebase, usuário ou token ausente.');
   return `${root}/users/${encodeURIComponent(uid)}/${path}.json?auth=${encodeURIComponent(token)}`;
+}
+
+function getFirebaseDatabaseRoot(firebaseUrl) {
+  return (firebaseUrl || '').trim().replace(/\/+$/, '').replace(/\/pump_it_shared\.json$/i, '').replace(/\.json$/i, '');
 }
 
 async function firebaseUserRequest(firebaseUrl, user, path, options = {}) {
@@ -150,6 +154,37 @@ export async function saveAccountProfile(firebaseUrl, user, profileKey) {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(profileKey)
   });
+}
+
+export async function fetchPublicWorkoutCheckins(firebaseUrl, limit = 25) {
+  const root = getFirebaseDatabaseRoot(firebaseUrl);
+  if (!root) throw new Error('URL do Realtime Database ausente.');
+  const query = new URLSearchParams({
+    orderBy: '"createdAt"',
+    limitToLast: String(limit)
+  });
+  const res = await fetch(`${root}/publicCheckins.json?${query}`);
+  if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
+  return (await res.json()) || {};
+}
+
+export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin) {
+  const root = getFirebaseDatabaseRoot(firebaseUrl);
+  if (!root || !user?.uid) throw new Error('Firebase ou usuário ausente.');
+  if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 120 * 1024) {
+    throw new Error('A foto precisa ter menos de 120 KB após a compressão.');
+  }
+
+  const token = await user.getIdToken();
+  const postId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  const url = `${root}/publicCheckins/${postId}.json?auth=${encodeURIComponent(token)}`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(checkin)
+  });
+  if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
+  return postId;
 }
 
 export async function syncPullLegacyFirebase(firebaseUrl, user) {
