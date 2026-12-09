@@ -14,7 +14,7 @@ export const DEFAULT_CONFIG = {
   firebaseAppId: '1:394099469637:web:34c913b621805069c1a22c',
   geminiApiKey: '',
   autoSync: true,
-  defaultRestSeconds: 90,
+  defaultRestSeconds: 120,
   lastSyncedAt: null
 };
 

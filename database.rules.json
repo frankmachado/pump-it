@@ -38,6 +38,9 @@
         "durationMin": {
           ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 1440"
         },
+        "durationSeconds": {
+          ".validate": "newData.isNumber() && newData.val() >= 1 && newData.val() <= 86400"
+        },
         "totalWorkingDone": {
           ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000"
         },

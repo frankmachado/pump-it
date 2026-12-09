@@ -136,6 +136,9 @@ function isValidAiWorkoutProgram(workouts) {
         !exercise ||
         typeof exercise.name !== 'string' ||
         !exercise.name.trim() ||
+        !Number.isInteger(exercise.warmupSets) ||
+        exercise.warmupSets < 1 ||
+        exercise.warmupSets > 5 ||
         ![workoutRegion, 'core'].includes(exercise.region) ||
         !Array.isArray(exercise.muscleGroups) ||
         exercise.muscleGroups.length === 0
@@ -162,6 +165,29 @@ function getLocalDateKey(date) {
   return `${year}-${month}-${day}`;
 }
 
+function getCheckinDurationSeconds(checkin) {
+  const durationSeconds = Number(checkin?.durationSeconds);
+  if (Number.isFinite(durationSeconds) && durationSeconds > 0) return Math.round(durationSeconds);
+  const durationMin = Number(checkin?.durationMin);
+  return Number.isFinite(durationMin) && durationMin > 0 ? Math.round(durationMin * 60) : 0;
+}
+
+function formatDurationSeconds(value) {
+  const totalSeconds = Math.max(0, Math.round(Number(value) || 0));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  const parts = [];
+  if (hours) parts.push(`${hours} h`);
+  if (minutes) parts.push(`${minutes} min`);
+  if (seconds || parts.length === 0) parts.push(`${seconds} s`);
+  return parts.join(' ');
+}
+
+function formatCheckinDuration(checkin) {
+  return formatDurationSeconds(getCheckinDurationSeconds(checkin));
+}
+
 function makePublicCheckinId() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 }
@@ -169,8 +195,8 @@ function makePublicCheckinId() {
 let timerState = {
   active: false,
   paused: false,
-  remaining: 90,
-  total: 90,
+  remaining: 120,
+  total: 120,
   exerciseName: '',
   intervalId: null
 };
@@ -714,7 +740,7 @@ function renderCheckinsView() {
           <div class="mt-3 grid grid-cols-3 gap-2 text-center">
             <div class="rounded-xl bg-surface-950 p-2">
               <span class="block text-[10px] text-slate-400">Duração</span>
-              <span class="text-xs font-bold text-white">${Number(checkin.durationMin) || 0} min</span>
+              <span class="text-xs font-bold text-white">${escapeHtml(formatCheckinDuration(checkin))}</span>
             </div>
             <div class="rounded-xl bg-surface-950 p-2">
               <span class="block text-[10px] text-slate-400">Séries</span>
@@ -794,7 +820,7 @@ function renderCheckinsView() {
         <div class="flex items-center justify-between gap-3 border-t border-white/10 py-2 text-xs">
           <div class="min-w-0">
             <p class="font-bold text-white">${escapeHtml(getActivityTypeLabel(checkin.activityType))} • ${escapeHtml(checkin.workoutName || 'Atividade')}</p>
-            <p class="text-[11px] text-slate-400">${Number(checkin.durationMin) || 0} min${checkin.photoDataUrl ? ' • foto' : ''}</p>
+            <p class="text-[11px] text-slate-400">${escapeHtml(formatCheckinDuration(checkin))}${checkin.photoDataUrl ? ' • foto' : ''}</p>
             <p class="text-[10px] text-slate-500">${Number(checkin.totalWorkingDone) || 0} séries • ${Number(checkin.totalVolume) || 0} kg</p>
             ${checkin.observations ? `<p class="mt-1 whitespace-pre-wrap text-[11px] text-slate-400">${escapeHtml(checkin.observations)}</p>` : ''}
             ${checkin.photoDataUrl ? `<img src="${escapeAttr(checkin.photoDataUrl)}" alt="Foto de ${escapeAttr(checkin.workoutName || 'atividade')}" loading="lazy" class="mt-2 max-h-36 rounded-lg object-cover" />` : ''}
@@ -895,6 +921,10 @@ function openManualActivityCheckin(checkinId = null) {
   manualActivityCheckinPostId = existingCheckin?.postId || null;
   pendingManualActivityCheckinPostId = null;
   manualActivityPhotoDataUrl = existingCheckin?.photoDataUrl || '';
+  const durationSeconds = getCheckinDurationSeconds(existingCheckin) || 30 * 60;
+  const durationHours = Math.floor(durationSeconds / 3600);
+  const durationMinutes = Math.floor((durationSeconds % 3600) / 60);
+  const durationRemainderSeconds = durationSeconds % 60;
   const selectedActivityType = existingCheckin?.activityType || 'corrida';
   const options = ACTIVITY_TYPES.map(type =>
     `<option value="${type.id}" ${type.id === selectedActivityType ? 'selected' : ''}>${type.label}</option>`
@@ -916,8 +946,19 @@ function openManualActivityCheckin(checkinId = null) {
         <input id="manual-activity-name" maxlength="80" value="${escapeAttr(existingCheckin?.workoutName || '')}" placeholder="Ex.: corrida no parque" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
       </div>
       <div>
-        <label for="manual-activity-duration" class="mb-1 block text-xs font-bold text-slate-300">Duração em minutos</label>
-        <input id="manual-activity-duration" type="number" min="1" max="1440" value="${Number(existingCheckin?.durationMin) || 30}" required class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+        <p class="mb-1 block text-xs font-bold text-slate-300">Duração</p>
+        <div class="grid grid-cols-3 gap-2">
+          <label class="text-[10px] text-slate-400">Horas
+            <input id="manual-activity-hours" type="number" min="0" max="24" step="1" value="${durationHours}" class="mt-1 w-full rounded-xl border border-white/10 bg-surface-950 px-3 py-2 text-sm text-white outline-none" />
+          </label>
+          <label class="text-[10px] text-slate-400">Minutos
+            <input id="manual-activity-minutes" type="number" min="0" max="59" step="1" value="${durationMinutes}" class="mt-1 w-full rounded-xl border border-white/10 bg-surface-950 px-3 py-2 text-sm text-white outline-none" />
+          </label>
+          <label class="text-[10px] text-slate-400">Segundos
+            <input id="manual-activity-seconds" type="number" min="0" max="59" step="1" value="${durationRemainderSeconds}" class="mt-1 w-full rounded-xl border border-white/10 bg-surface-950 px-3 py-2 text-sm text-white outline-none" />
+          </label>
+        </div>
+        <p class="mt-1 text-[10px] text-slate-500">Informe a duração em horas, minutos e segundos (máximo de 24 horas).</p>
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div>
@@ -989,14 +1030,29 @@ async function saveManualActivityCheckin(event) {
   if (!authUser || !accountProfileKey || manualActivityCheckinSaving || manualActivityPhotoCompressing) return;
 
   const activityType = document.getElementById('manual-activity-type').value;
-  const durationMin = Number(document.getElementById('manual-activity-duration').value);
+  const durationHours = Number(document.getElementById('manual-activity-hours').value);
+  const durationMinutes = Number(document.getElementById('manual-activity-minutes').value);
+  const durationRemainderSeconds = Number(document.getElementById('manual-activity-seconds').value);
+  const durationSeconds = durationHours * 3600 + durationMinutes * 60 + durationRemainderSeconds;
+  const durationMin = Math.max(1, Math.round(durationSeconds / 60));
   const nameInput = document.getElementById('manual-activity-name').value.trim();
   const activity = ACTIVITY_TYPES.find(type => type.id === activityType);
-  if (!activity || !Number.isInteger(durationMin) || durationMin < 1 || durationMin > 1440) return;
-
   const button = document.getElementById('save-manual-activity');
   const cancelButton = document.getElementById('cancel-manual-activity');
   const error = document.getElementById('manual-activity-error');
+  const validDuration = [durationHours, durationMinutes, durationRemainderSeconds].every(Number.isInteger) &&
+    durationHours >= 0 && durationHours <= 24 &&
+    durationMinutes >= 0 && durationMinutes <= 59 &&
+    durationRemainderSeconds >= 0 && durationRemainderSeconds <= 59 &&
+    durationSeconds >= 1 && durationSeconds <= 24 * 60 * 60;
+  if (!activity || !validDuration) {
+    if (error) {
+      error.textContent = 'Informe uma duração válida entre 1 segundo e 24 horas.';
+      error.classList.remove('hidden');
+    }
+    return;
+  }
+
   const existingCheckin = manualActivityCheckinEditingId
     ? findCheckinForEditing(manualActivityCheckinEditingId)
     : null;
@@ -1027,6 +1083,7 @@ async function saveManualActivityCheckin(event) {
     workoutName: nameInput || activity.label,
     activityType,
     dateKey: existingCheckin?.dateKey || getLocalDateKey(new Date()),
+    durationSeconds,
     durationMin,
     totalWorkingDone: Number(document.getElementById('manual-activity-sets').value),
     totalVolume: Number(document.getElementById('manual-activity-volume').value),
@@ -1238,7 +1295,7 @@ function formatSeconds(sec) {
 
 function startRestTimer(seconds, exerciseName = 'Descanso') {
   stopTimer(true);
-  const total = Math.max(10, Number(seconds) || appConfig.defaultRestSeconds || 90);
+  const total = Math.max(10, Number(seconds) || appConfig.defaultRestSeconds || 120);
   timerState = { active: true, paused: false, remaining: total, total, exerciseName, intervalId: null };
 
   const wrapper = document.getElementById('floating-timer');
@@ -1481,7 +1538,7 @@ function toggleSetDone(exId, type, idx) {
     if (type === 'workings') {
       profile.refs[ex.name] = { weight: list[idx].weight, reps: list[idx].reps };
     }
-    const restSeconds = type === 'warmups' ? Math.min(60, ex.rest || 60) : (ex.rest || appConfig.defaultRestSeconds || 90);
+    const restSeconds = type === 'warmups' ? Math.min(60, ex.rest || 60) : (ex.rest || appConfig.defaultRestSeconds || 120);
     startRestTimer(restSeconds, `${ex.name} • ${list[idx].label}`);
   }
 
@@ -1495,7 +1552,8 @@ function finishWorkoutSession() {
   if (!split || !profile.activeSession) return;
 
   const session = profile.activeSession;
-  const durationMin = Math.max(1, Math.round((Date.now() - session.startedAt) / 60000));
+  const durationSeconds = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
+  const durationMin = Math.max(1, Math.round(durationSeconds / 60));
   const today = new Date().toISOString().slice(0, 10);
 
   let totalWorkingDone = 0;
@@ -1552,6 +1610,7 @@ function finishWorkoutSession() {
     workoutName: split.name,
     activityType: 'musculacao',
     dateKey: getLocalDateKey(new Date()),
+    durationSeconds,
     durationMin,
     totalWorkingDone,
     totalVolume: Math.round(totalVolume),
@@ -1587,7 +1646,7 @@ function finishWorkoutSession() {
     <div class="grid grid-cols-3 gap-2 mb-4 text-center">
       <div class="bg-surface-950 border subtle-border rounded-2xl p-2.5">
         <span class="block text-[10px] text-slate-400">Duração</span>
-        <span class="font-display text-sm font-black text-white">${durationMin} min</span>
+        <span class="font-display text-sm font-black text-white">${formatDurationSeconds(durationSeconds)}</span>
       </div>
       <div class="bg-surface-950 border subtle-border rounded-2xl p-2.5">
         <span class="block text-[10px] text-slate-400">Séries Válidas</span>
@@ -2015,8 +2074,8 @@ function renderTreinarView() {
         </div>
 
         <div class="flex items-center justify-between gap-2 mt-4 pt-3 border-t subtle-border">
-          <button type="button" onclick="startRestTimer(${ex.rest || 90}, '${escapeAttr(ex.name)}')" class="px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-brand text-xs font-bold">
-            ⏱ Descanso (${ex.rest || 90}s)
+          <button type="button" onclick="startRestTimer(${ex.rest || appConfig.defaultRestSeconds || 120}, '${escapeAttr(ex.name)}')" class="px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-brand text-xs font-bold">
+            ⏱ Descanso (${ex.rest || appConfig.defaultRestSeconds || 120}s)
           </button>
 
           <div class="flex items-center gap-1.5">
@@ -2252,7 +2311,7 @@ function openExerciseFormModal(splitId, exId = null) {
       <div class="grid grid-cols-3 gap-2">
         <div>
           <label class="block text-[11px] font-bold text-rose-300 mb-1">Aquecimento</label>
-          <input type="number" id="ex-form-warmup" min="0" max="5" value="${ex ? ex.warmupSets : 1}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
+          <input type="number" id="ex-form-warmup" min="0" max="5" value="${ex ? Number.isInteger(ex.warmupSets) ? ex.warmupSets : 1 : 1}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
         </div>
         <div>
           <label class="block text-[11px] font-bold text-brand mb-1">Séries Válidas</label>
@@ -2260,7 +2319,7 @@ function openExerciseFormModal(splitId, exId = null) {
         </div>
         <div>
           <label class="block text-[11px] font-bold text-slate-300 mb-1">Descanso (s)</label>
-          <input type="number" id="ex-form-rest" min="15" max="300" step="5" value="${ex ? ex.rest : 90}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
+          <input type="number" id="ex-form-rest" min="15" max="300" step="5" value="${ex ? ex.rest || appConfig.defaultRestSeconds || 120 : appConfig.defaultRestSeconds || 120}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
         </div>
       </div>
 
@@ -2300,7 +2359,7 @@ function saveExerciseForm(event, splitId, exId) {
     name: document.getElementById('ex-form-name').value.trim(),
     warmupSets: Math.max(0, parseInt(document.getElementById('ex-form-warmup').value, 10) || 0),
     workingSets: Math.max(1, parseInt(document.getElementById('ex-form-working').value, 10) || 3),
-    rest: Math.max(15, parseInt(document.getElementById('ex-form-rest').value, 10) || 90),
+    rest: Math.max(15, parseInt(document.getElementById('ex-form-rest').value, 10) || appConfig.defaultRestSeconds || 120),
     repsRange: document.getElementById('ex-form-reps').value.trim() || '6-10 repetições',
     videoUrl: document.getElementById('ex-form-video').value.trim(),
     notes: document.getElementById('ex-form-notes').value.trim()
@@ -2707,7 +2766,7 @@ Experiência e equipamentos de treino disponíveis: ${trainingSetup || 'não inf
 Prioridade ou área muscular desejada: ${trainingFocus || 'não especificada; distribua os focos de forma equilibrada com base no objetivo e perfil'}.
 As refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes.
 ${includeWorkout
-    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5, cada uma com 5 a 7 exercícios. Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
+    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5, cada uma com 5 a 7 exercícios. Informe warmupSets explicitamente em todos os exercícios (1 a 3 séries de aquecimento conforme o tipo e a intensidade; compostos principais normalmente 2 a 3 e acessórios normalmente 1). Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
 REGRA ANATÔMICA OBRIGATÓRIA: nunca misture exercícios ou grupos de membros inferiores (quadríceps, posteriores, glúteos, quadril, panturrilhas) com membros superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão. Cada exercício deve informar region e muscleGroups corretos; use region "core" apenas para abdômen. Não classifique um exercício incorretamente para contornar a regra. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.`
     : 'Retorne suggestedWorkouts como array vazio e não gere sessões de treino.'}
 Não invente dados pessoais que não foram fornecidos.`;
@@ -2716,7 +2775,7 @@ Não invente dados pessoais que não foram fornecidos.`;
 2. Nunca misture exercícios de membros inferiores (pernas, glúteos, quadril, panturrilhas) e superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão.
 3. Use a prioridade muscular descrita pelo usuário, objetivo, dados e perfil ${profile.name} para decidir dinamicamente quantos dias serão inferiores ou superiores. Nomeie e subdivida cada sessão pelo foco muscular específico; não aplique uma divisão padrão.
 4. Ordene as sessões para alternar regiões ou ênfases e assegurar recuperação: nenhum grupo muscular pode ser treinado em sessões consecutivas.
-Cada exercício deve declarar region (upper, lower ou core) e muscleGroups coerentes; region core é somente para abdômen. Preserve exatamente a estrutura da dieta (dailyTargets, mealsPlan, strategyTip e alternatives) e retorne somente os campos definidos no schema JSON.`;
+Cada exercício deve incluir warmupSets explícito (1 a 3 conforme o exercício), region (upper, lower ou core) e muscleGroups coerentes; region core é somente para abdômen. Preserve exatamente a estrutura da dieta (dailyTargets, mealsPlan, strategyTip e alternatives) e retorne somente os campos definidos no schema JSON.`;
     const payload = {
       systemInstruction: { parts: [{ text: workoutSystemInstruction }] },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -2834,10 +2893,10 @@ function applyAiWorkoutToFichas() {
     exercises: workout.exercises.map((ex, exerciseIndex) => ({
       id: `ex_ai_${createdAt}_${splitIndex}_${exerciseIndex}`,
       name: ex.name,
-      warmupSets: Math.max(0, Math.round(ex.warmupSets || 0)),
+      warmupSets: Math.min(5, Math.max(1, Math.round(Number(ex.warmupSets) || 1))),
       workingSets: Math.max(1, Math.round(ex.workingSets || 3)),
       repsRange: ex.repsRange || '8-12 repetições',
-      rest: 90,
+      rest: appConfig.defaultRestSeconds || 120,
       videoUrl: '',
       notes: ''
     }))
@@ -3320,7 +3379,7 @@ function saveGeneralSettings(event) {
   appConfig.firebaseProjectId = document.getElementById('cfg-firebase-project-id').value.trim();
   appConfig.firebaseAppId = document.getElementById('cfg-firebase-app-id').value.trim();
   appConfig.geminiApiKey = document.getElementById('cfg-gemini-key').value.trim();
-  appConfig.defaultRestSeconds = Math.max(15, parseInt(document.getElementById('cfg-default-rest').value, 10) || 90);
+  appConfig.defaultRestSeconds = Math.max(15, parseInt(document.getElementById('cfg-default-rest').value, 10) || 120);
   savePersistedState(appData, appConfig);
   startFirebaseAuthListener();
   if (appConfig.firebaseUrl) {
@@ -3520,7 +3579,7 @@ function renderConfigView() {
 
       <div>
         <label class="block text-xs font-bold text-slate-300 mb-1">Descanso Padrão (segundos)</label>
-        <input type="number" id="cfg-default-rest" min="15" max="300" step="5" value="${appConfig.defaultRestSeconds || 90}" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs font-bold text-white outline-none" />
+        <input type="number" id="cfg-default-rest" min="15" max="300" step="5" value="${appConfig.defaultRestSeconds || 120}" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs font-bold text-white outline-none" />
       </div>
 
       <div class="flex flex-wrap gap-2 pt-1">

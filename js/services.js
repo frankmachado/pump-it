@@ -67,6 +67,7 @@ export function loadPersistedState() {
     console.warn('Erro ao ler config local:', e);
   }
 
+  if (Number(config.defaultRestSeconds) === 90) config.defaultRestSeconds = 120;
   config.firebaseUrl = config.firebaseUrl || DEFAULT_CONFIG.firebaseUrl;
   config.firebaseApiKey = config.firebaseApiKey || DEFAULT_CONFIG.firebaseApiKey;
   config.firebaseAuthDomain = config.firebaseAuthDomain || DEFAULT_CONFIG.firebaseAuthDomain;
@@ -298,7 +299,7 @@ function buildLocalFallbackWorkouts(trainingFocus = '') {
 
   const exercise = (name, region, muscleGroup, workingSets = 3, repsRange = '8-12 repetições') => ({
     name,
-    warmupSets: 0,
+    warmupSets: 1,
     workingSets,
     repsRange,
     region,
