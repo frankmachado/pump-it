@@ -23,6 +23,7 @@ export const DEFAULT_DATA = {
   profiles: {
     bakkari: {
       name: 'Bakkari',
+      weeklySchedule: null,
       refs: {},
       logs: {},
       activeSession: null,
@@ -35,6 +36,7 @@ export const DEFAULT_DATA = {
     },
     raissa: {
       name: 'Raíssa',
+      weeklySchedule: null,
       refs: {},
       logs: {},
       activeSession: null,

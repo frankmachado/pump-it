@@ -156,19 +156,19 @@ export async function saveAccountProfile(firebaseUrl, user, profileKey) {
   });
 }
 
-export async function fetchPublicWorkoutCheckins(firebaseUrl, limit = 25) {
+export async function fetchPublicWorkoutCheckins(firebaseUrl, options = {}) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root) throw new Error('URL do Realtime Database ausente.');
-  const query = new URLSearchParams({
-    orderBy: '"createdAt"',
-    limitToLast: String(limit)
-  });
+  const { limit = 25, startAt, endAt } = options;
+  const query = new URLSearchParams({ orderBy: '"createdAt"', limitToLast: String(limit) });
+  if (startAt !== undefined) query.set('startAt', String(startAt));
+  if (endAt !== undefined) query.set('endAt', String(endAt));
   const res = await fetch(`${root}/publicCheckins.json?${query}`);
   if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
   return (await res.json()) || {};
 }
 
-export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin) {
+export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin, postId = null) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !user?.uid) throw new Error('Firebase ou usuário ausente.');
   if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 120 * 1024) {
@@ -176,15 +176,32 @@ export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin) {
   }
 
   const token = await user.getIdToken();
-  const postId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
-  const url = `${root}/publicCheckins/${postId}.json?auth=${encodeURIComponent(token)}`;
+  const id = postId || `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+  const url = `${root}/publicCheckins/${id}.json?auth=${encodeURIComponent(token)}`;
   const res = await fetch(url, {
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(checkin)
+    body: JSON.stringify({ ...checkin, uid: user.uid })
   });
   if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
-  return postId;
+  return id;
+}
+
+export async function updatePublicWorkoutCheckinPhoto(firebaseUrl, user, postId, photoDataUrl) {
+  const root = getFirebaseDatabaseRoot(firebaseUrl);
+  if (!root || !user?.uid || !postId) throw new Error('Firebase, usuário ou check-in ausente.');
+  if (!photoDataUrl || photoDataUrl.length >= 120 * 1024) {
+    throw new Error('A foto precisa ter menos de 120 KB após a compressão.');
+  }
+
+  const token = await user.getIdToken();
+  const url = `${root}/publicCheckins/${encodeURIComponent(postId)}/photoDataUrl.json?auth=${encodeURIComponent(token)}`;
+  const res = await fetch(url, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(photoDataUrl)
+  });
+  if (!res.ok) throw new Error(`Firebase HTTP ${res.status}`);
 }
 
 export async function syncPullLegacyFirebase(firebaseUrl, user) {

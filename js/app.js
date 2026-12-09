@@ -14,6 +14,7 @@ import {
   signOutFirebase,
   fetchPublicWorkoutCheckins,
   savePublicWorkoutCheckin,
+  updatePublicWorkoutCheckinPhoto,
   callGeminiApi,
   parseAiJson,
   buildLocalFallbackPlan,
@@ -35,14 +36,60 @@ let aiLoading = false;
 let lastPhotoAnalysis = null;
 let lastPhotoPreview = null;
 let publicWorkoutCheckins = [];
+let calendarWorkoutCheckins = [];
 let publicCheckinsLoading = false;
 let publicCheckinsError = '';
 let publicCheckinsRequestId = 0;
+let currentCheckinMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+let selectedCheckinDateKey = getLocalDateKey(new Date());
 let pendingWorkoutCheckin = null;
 let pendingWorkoutCheckinPhoto = '';
+let pendingWorkoutCheckinPostId = null;
 let workoutCheckinPublishing = false;
 let workoutCheckinPhotoCompressing = false;
+let workoutCheckinPhotoSaving = false;
+let workoutCheckinSaveError = '';
 const MAX_CHECKIN_PHOTO_DATA_URL_LENGTH = 120 * 1024;
+const WEEKLY_PLAN_DAYS = [
+  { day: 1, label: 'Segunda' },
+  { day: 2, label: 'Terça' },
+  { day: 3, label: 'Quarta' },
+  { day: 4, label: 'Quinta' },
+  { day: 5, label: 'Sexta' },
+  { day: 6, label: 'Sábado' },
+  { day: 0, label: 'Domingo' }
+];
+const ACTIVITY_TYPES = [
+  { id: 'musculacao', label: 'Musculação' },
+  { id: 'corrida', label: 'Corrida' },
+  { id: 'caminhada', label: 'Caminhada' },
+  { id: 'ciclismo', label: 'Ciclismo' },
+  { id: 'natacao', label: 'Natação' },
+  { id: 'outro', label: 'Outro' }
+];
+const MUSCLE_FOCUS_OPTIONS = [
+  { id: 'peito', label: 'Peito' },
+  { id: 'costas', label: 'Costas' },
+  { id: 'ombros', label: 'Ombros' },
+  { id: 'biceps', label: 'Bíceps' },
+  { id: 'triceps', label: 'Tríceps' },
+  { id: 'quadriceps', label: 'Quadríceps' },
+  { id: 'posterior', label: 'Posterior de coxa' },
+  { id: 'gluteos', label: 'Glúteos' },
+  { id: 'panturrilhas', label: 'Panturrilhas' },
+  { id: 'abdomen', label: 'Abdômen' }
+];
+
+function getLocalDateKey(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function makePublicCheckinId() {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+}
 
 let timerState = {
   active: false,
@@ -476,12 +523,21 @@ async function loadPublicWorkoutCheckins() {
   renderApp();
 
   try {
-    const records = await fetchPublicWorkoutCheckins(appConfig.firebaseUrl);
+    const year = currentCheckinMonth.getFullYear();
+    const month = currentCheckinMonth.getMonth();
+    const monthStart = new Date(year, month, 1).getTime();
+    const monthEnd = new Date(year, month + 1, 1).getTime() - 1;
+    const [recentRecords, monthRecords] = await Promise.all([
+      fetchPublicWorkoutCheckins(appConfig.firebaseUrl),
+      fetchPublicWorkoutCheckins(appConfig.firebaseUrl, { startAt: monthStart, endAt: monthEnd, limit: 100 })
+    ]);
     if (requestId !== publicCheckinsRequestId) return;
-    publicWorkoutCheckins = Object.entries(records)
+    const toCheckins = records => Object.entries(records)
       .filter(([, record]) => record && typeof record === 'object')
       .map(([id, record]) => ({ ...record, id }))
       .sort((a, b) => Number(b.createdAt) - Number(a.createdAt));
+    publicWorkoutCheckins = toCheckins(recentRecords);
+    calendarWorkoutCheckins = toCheckins(monthRecords);
   } catch (error) {
     if (requestId !== publicCheckinsRequestId) return;
     publicCheckinsError = 'Não foi possível carregar o feed. Confira as regras publicCheckins do Realtime Database.';
@@ -496,6 +552,37 @@ async function loadPublicWorkoutCheckins() {
 
 function refreshPublicWorkoutCheckins() {
   loadPublicWorkoutCheckins();
+}
+
+function changeCheckinMonth(delta) {
+  currentCheckinMonth = new Date(
+    currentCheckinMonth.getFullYear(),
+    currentCheckinMonth.getMonth() + delta,
+    1
+  );
+  selectedCheckinDateKey = getLocalDateKey(currentCheckinMonth);
+  loadPublicWorkoutCheckins();
+}
+
+function selectCheckinCalendarDay(dateKey) {
+  selectedCheckinDateKey = dateKey;
+  renderApp();
+}
+
+function getWeeklySplitForDay(day) {
+  const schedule = getProfile().weeklySchedule;
+  if (!Array.isArray(schedule) || schedule.length !== 7) return null;
+  return schedule.find(entry => entry.day === day)?.splitId ?? null;
+}
+
+function getProfileCheckinsForDate(dateKey) {
+  return calendarWorkoutCheckins.filter(checkin =>
+    checkin.profileKey === accountProfileKey && checkin.dateKey === dateKey
+  );
+}
+
+function getActivityTypeLabel(activityType) {
+  return ACTIVITY_TYPES.find(type => type.id === activityType)?.label || 'Atividade';
 }
 
 function renderCheckinsView() {
@@ -518,7 +605,8 @@ function renderCheckinsView() {
             </div>
             <span class="shrink-0 rounded-full bg-brand/15 px-2.5 py-1 text-[10px] font-bold text-brand">Check-in</span>
           </div>
-          <h3 class="font-display text-lg font-black text-white">${escapeHtml(checkin.workoutName || 'Treino')}</h3>
+            <p class="mb-1 text-[10px] font-bold uppercase tracking-wider text-brand">${escapeHtml(getActivityTypeLabel(checkin.activityType))}</p>
+            <h3 class="font-display text-lg font-black text-white">${escapeHtml(checkin.workoutName || 'Treino')}</h3>
           <div class="mt-3 grid grid-cols-3 gap-2 text-center">
             <div class="rounded-xl bg-surface-950 p-2">
               <span class="block text-[10px] text-slate-400">Duração</span>
@@ -538,21 +626,108 @@ function renderCheckinsView() {
     `;
   }).join('');
 
+  const monthYear = currentCheckinMonth.getFullYear();
+  const monthIndex = currentCheckinMonth.getMonth();
+  const daysInMonth = new Date(monthYear, monthIndex + 1, 0).getDate();
+  const leadingDays = (new Date(monthYear, monthIndex, 1).getDay() + 6) % 7;
+  const todayKey = getLocalDateKey(new Date());
+  const weekLabels = ['Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb', 'Dom'];
+  const calendarCells = [
+    ...Array.from({ length: leadingDays }, () => '<div aria-hidden="true"></div>'),
+    ...Array.from({ length: daysInMonth }, (_, index) => {
+      const dayNumber = index + 1;
+      const date = new Date(monthYear, monthIndex, dayNumber);
+      const dateKey = getLocalDateKey(date);
+      const dayPlan = getWeeklySplitForDay(date.getDay());
+      const dayCheckins = getProfileCheckinsForDate(dateKey);
+      const plannedSplit = dayPlan && dayPlan !== 'free'
+        ? getVisibleSplits().find(split => split.id === dayPlan)
+        : null;
+      const plannedWorkoutDone = plannedSplit && dayCheckins.some(checkin =>
+        checkin.activityType === 'musculacao' && checkin.splitId === plannedSplit.id
+      );
+      const completed = dayPlan === 'free' ? dayCheckins.length > 0 : Boolean(plannedWorkoutDone);
+      const missed = dayPlan && dayPlan !== 'free' && !completed && dateKey < todayKey;
+      const isToday = dateKey === todayKey;
+      const isSelected = dateKey === selectedCheckinDateKey;
+      const status = completed ? '✓' : missed ? '×' : dayPlan === 'free' ? 'Livre' : dayPlan ? (isToday ? 'Hoje' : 'Plano') : '—';
+      const statusColor = completed
+        ? 'text-brand'
+        : missed
+          ? 'text-rose-300'
+          : dayPlan === 'free'
+            ? 'text-slate-400'
+            : 'text-amber-300';
+      return `
+        <button type="button" onclick="selectCheckinCalendarDay('${dateKey}')" class="min-h-[64px] rounded-xl border p-1.5 text-center ${isSelected ? 'border-brand bg-brand/10' : 'border-white/10 bg-surface-950'} ${isToday ? 'ring-1 ring-brand/50' : ''}">
+          <span class="block text-xs font-extrabold text-white">${dayNumber}</span>
+          <span class="mt-1 block truncate text-[9px] font-bold ${statusColor}">${status}</span>
+        </button>
+      `;
+    })
+  ].join('');
+  const selectedDate = new Date(`${selectedCheckinDateKey}T12:00:00`);
+  const selectedDayCheckins = getProfileCheckinsForDate(selectedCheckinDateKey);
+  const selectedDayPlan = getWeeklySplitForDay(selectedDate.getDay());
+  const selectedSplit = selectedDayPlan && selectedDayPlan !== 'free'
+    ? getVisibleSplits().find(split => split.id === selectedDayPlan)
+    : null;
+  const scheduledCheckinExists = selectedSplit && selectedDayCheckins.some(checkin =>
+    checkin.activityType === 'musculacao' && checkin.splitId === selectedSplit.id
+  );
+  const selectedDayStatus = selectedDayPlan === null
+    ? 'Configure a agenda semanal na aba Fichas.'
+    : selectedDayPlan === 'free'
+      ? (selectedDayCheckins.length ? 'Atividade registrada no dia livre.' : 'Dia livre — registre corrida, caminhada ou outra atividade se quiser.')
+      : scheduledCheckinExists
+        ? `Treino realizado: ${selectedSplit?.name || 'ficha agendada'}.`
+        : selectedCheckinDateKey < todayKey
+          ? `Treino não realizado: ${selectedSplit?.name || 'ficha agendada'}.`
+          : `Treino planejado: ${selectedSplit?.name || 'ficha agendada'}.`;
+  const selectedActivityHtml = selectedDayCheckins.length
+    ? selectedDayCheckins.map(checkin => `
+        <div class="flex items-center justify-between gap-3 border-t border-white/10 py-2 text-xs">
+          <div class="min-w-0">
+            <p class="font-bold text-white">${escapeHtml(getActivityTypeLabel(checkin.activityType))} • ${escapeHtml(checkin.workoutName || 'Atividade')}</p>
+            <p class="text-[11px] text-slate-400">${Number(checkin.durationMin) || 0} min${checkin.photoDataUrl ? ' • foto' : ''}</p>
+          </div>
+          <span class="text-brand">✓</span>
+        </div>
+      `).join('')
+    : '<p class="mt-2 text-xs text-slate-400">Nenhuma atividade registrada neste dia.</p>';
+
   return `
     <div class="mb-4 flex items-center justify-between gap-3">
       <div>
         <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Comunidade</span>
-        <h2 class="font-display text-2xl font-black text-white">Foto do Dia</h2>
+        <h2 class="font-display text-2xl font-black text-white">Check-ins</h2>
       </div>
       <button onclick="refreshPublicWorkoutCheckins()" class="rounded-full bg-surface-850 px-4 py-2 text-xs font-bold text-brand">Atualizar</button>
     </div>
-    <p class="mb-4 text-xs text-slate-400">Os check-ins publicados ficam visíveis no feed público.</p>
+    <div class="glass-card rounded-3xl p-4 mb-4">
+      <div class="mb-3 flex items-center justify-between gap-2">
+        <button onclick="changeCheckinMonth(-1)" aria-label="Mês anterior" class="rounded-full bg-surface-850 px-3 py-2 text-sm font-bold text-slate-200">‹</button>
+        <h3 class="font-display text-base font-black capitalize text-white">${currentCheckinMonth.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</h3>
+        <button onclick="changeCheckinMonth(1)" aria-label="Próximo mês" class="rounded-full bg-surface-850 px-3 py-2 text-sm font-bold text-slate-200">›</button>
+      </div>
+      <div class="mb-1 grid grid-cols-7 gap-1 text-center text-[9px] font-bold uppercase text-slate-500">
+        ${weekLabels.map(label => `<span>${label}</span>`).join('')}
+      </div>
+      <div class="grid grid-cols-7 gap-1">${calendarCells}</div>
+      <div class="mt-4 rounded-2xl bg-surface-950/80 p-3">
+        <p class="text-xs font-extrabold text-white">${escapeHtml(selectedDate.toLocaleDateString('pt-BR', { dateStyle: 'full' }))}</p>
+        <p class="mt-1 text-xs text-slate-300">${escapeHtml(selectedDayStatus)}</p>
+        ${selectedActivityHtml}
+        <button onclick="openManualActivityCheckin()" class="mt-3 w-full rounded-full bg-brand/15 py-2.5 text-xs font-bold text-brand">+ Registrar atividade</button>
+      </div>
+      <p class="mt-3 text-[10px] text-slate-500">Atividades publicadas ficam visíveis no feed público.</p>
+    </div>
     ${publicCheckinsLoading ? '<p class="py-8 text-center text-sm text-slate-400">Carregando check-ins...</p>' : ''}
     ${publicCheckinsError ? `<p role="alert" class="mb-4 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-300">${escapeHtml(publicCheckinsError)}</p>` : ''}
     ${!publicCheckinsLoading && !publicCheckinsError && publicWorkoutCheckins.length === 0 ? `
       <div class="glass-card rounded-3xl p-6 text-center">
-        <p class="text-sm font-bold text-white">Ainda não há check-ins.</p>
-        <p class="mt-1 text-xs text-slate-400">Ao finalizar um treino, você poderá publicar o resumo e uma foto opcional.</p>
+        <p class="text-sm font-bold text-white">Ainda não há publicações.</p>
+        <p class="mt-1 text-xs text-slate-400">Ao finalizar um treino, o check-in será registrado automaticamente.</p>
       </div>
     ` : ''}
     <div class="space-y-4">${cardsHtml}</div>
@@ -925,14 +1100,20 @@ function finishWorkoutSession() {
   pendingWorkoutCheckin = {
     profileKey: accountProfileKey,
     profileName: profile.name,
+    splitId: split.id,
     workoutName: split.name,
+    activityType: 'musculacao',
+    dateKey: getLocalDateKey(new Date()),
     durationMin,
     totalWorkingDone,
     totalVolume: Math.round(totalVolume),
     createdAt: Date.now()
   };
+  pendingWorkoutCheckinPostId = makePublicCheckinId();
   pendingWorkoutCheckinPhoto = '';
   workoutCheckinPublishing = false;
+  workoutCheckinPhotoSaving = false;
+  workoutCheckinSaveError = '';
 
   const itemsHtml = progressItems.length > 0
     ? progressItems.map(item => `
@@ -977,23 +1158,28 @@ function finishWorkoutSession() {
 
     <div class="rounded-2xl border border-brand/25 bg-surface-950/70 p-3 mb-4">
       <h4 class="text-xs font-extrabold text-white">📸 Foto do dia e check-in</h4>
-      <p class="mt-1 text-[11px] text-slate-400">Adicione uma foto opcional e publique o resumo deste treino no feed público.</p>
+      <p id="workout-checkin-record-status" class="mt-1 text-[11px] text-slate-300">Registrando automaticamente como musculação...</p>
+      <p class="mt-1 text-[11px] text-slate-400">A foto é opcional; o check-in aparece na agenda mesmo sem foto.</p>
       <label for="workout-checkin-photo" class="mt-3 block cursor-pointer rounded-xl bg-surface-850 px-4 py-3 text-center text-xs font-bold text-brand">
         Escolher ou tirar foto
       </label>
       <input id="workout-checkin-photo" type="file" accept="image/*" capture="environment" onchange="handleWorkoutCheckinPhoto(event)" class="hidden" />
-      <p id="workout-checkin-photo-status" class="mt-2 text-center text-[11px] text-slate-400">Você também pode publicar sem foto.</p>
+      <p id="workout-checkin-photo-status" class="mt-2 text-center text-[11px] text-slate-400">Você também pode concluir sem foto.</p>
       <div id="workout-checkin-photo-preview" class="mt-3"></div>
       <p id="workout-checkin-error" role="alert" class="mt-2 hidden text-xs text-rose-300"></p>
-      <button id="publish-workout-checkin" onclick="publishWorkoutCheckin()" class="mt-3 w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950">
-        Publicar check-in
+      <button id="save-workout-checkin-photo" onclick="saveWorkoutCheckinPhoto()" disabled class="mt-3 w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950 disabled:opacity-40">
+        Salvar foto no check-in
+      </button>
+      <button id="retry-workout-checkin" onclick="retryWorkoutCheckin()" class="mt-2 hidden w-full rounded-full bg-surface-850 py-2.5 text-xs font-bold text-amber-300">
+        Tentar registrar check-in novamente
       </button>
     </div>
 
     <button onclick="dismissWorkoutCheckin()" class="w-full rounded-full bg-surface-850 py-3.5 text-xs font-bold text-slate-300">
-      Concluir sem publicar
+      Fechar resumo
     </button>
   `);
+  createFinishedWorkoutCheckin();
 }
 
 function loadWorkoutCheckinImage(file) {
@@ -1044,7 +1230,7 @@ async function handleWorkoutCheckinPhoto(event) {
   const status = document.getElementById('workout-checkin-photo-status');
   const preview = document.getElementById('workout-checkin-photo-preview');
   const error = document.getElementById('workout-checkin-error');
-  const publishButton = document.getElementById('publish-workout-checkin');
+  const savePhotoButton = document.getElementById('save-workout-checkin-photo');
   pendingWorkoutCheckinPhoto = '';
   if (preview) preview.innerHTML = '';
   if (status) status.textContent = 'Comprimindo foto...';
@@ -1054,7 +1240,7 @@ async function handleWorkoutCheckinPhoto(event) {
   }
   input.disabled = true;
   workoutCheckinPhotoCompressing = true;
-  if (publishButton) publishButton.disabled = true;
+  if (savePhotoButton) savePhotoButton.disabled = true;
 
   try {
     pendingWorkoutCheckinPhoto = await compressWorkoutCheckinPhoto(file);
@@ -1065,6 +1251,7 @@ async function handleWorkoutCheckinPhoto(event) {
       `;
     }
     if (status) status.textContent = `Foto pronta (${(pendingWorkoutCheckinPhoto.length / 1024).toFixed(1)} KB).`;
+    if (savePhotoButton) savePhotoButton.disabled = !pendingWorkoutCheckinPostId || workoutCheckinPublishing;
   } catch (compressionError) {
     pendingWorkoutCheckinPhoto = '';
     if (status) status.textContent = 'Você também pode publicar sem foto.';
@@ -1075,7 +1262,7 @@ async function handleWorkoutCheckinPhoto(event) {
   } finally {
     input.disabled = false;
     workoutCheckinPhotoCompressing = false;
-    if (publishButton) publishButton.disabled = workoutCheckinPublishing;
+    if (savePhotoButton) savePhotoButton.disabled = !pendingWorkoutCheckinPhoto || !pendingWorkoutCheckinPostId || workoutCheckinPublishing || Boolean(workoutCheckinSaveError);
   }
 }
 
@@ -1084,20 +1271,67 @@ function clearWorkoutCheckinPhoto() {
   const input = document.getElementById('workout-checkin-photo');
   const status = document.getElementById('workout-checkin-photo-status');
   const preview = document.getElementById('workout-checkin-photo-preview');
+  const savePhotoButton = document.getElementById('save-workout-checkin-photo');
   if (input) input.value = '';
-  if (status) status.textContent = 'Você também pode publicar sem foto.';
+  if (status) status.textContent = 'Você também pode concluir sem foto.';
   if (preview) preview.innerHTML = '';
+  if (savePhotoButton) savePhotoButton.disabled = true;
 }
 
-async function publishWorkoutCheckin() {
-  if (!pendingWorkoutCheckin || !authUser || workoutCheckinPublishing || workoutCheckinPhotoCompressing) return;
-
-  const button = document.getElementById('publish-workout-checkin');
+async function createFinishedWorkoutCheckin() {
+  if (!pendingWorkoutCheckin || !pendingWorkoutCheckinPostId || !authUser || workoutCheckinPublishing) return;
+  const checkin = { ...pendingWorkoutCheckin };
+  const postId = pendingWorkoutCheckinPostId;
   const error = document.getElementById('workout-checkin-error');
+  const status = document.getElementById('workout-checkin-record-status');
+  const retryButton = document.getElementById('retry-workout-checkin');
+  const savePhotoButton = document.getElementById('save-workout-checkin-photo');
   workoutCheckinPublishing = true;
+  workoutCheckinSaveError = '';
+  if (error) {
+    error.textContent = '';
+    error.classList.add('hidden');
+  }
+  if (status) status.textContent = 'Registrando check-in na agenda...';
+  if (retryButton) retryButton.classList.add('hidden');
+  if (savePhotoButton) savePhotoButton.disabled = true;
+
+  try {
+    await savePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, checkin, postId);
+    workoutCheckinSaveError = '';
+    if (status) status.textContent = 'Check-in registrado automaticamente na agenda.';
+    showToast('Check-in registrado!', 'success');
+    if (currentTab === 'checkins') loadPublicWorkoutCheckins();
+  } catch (saveError) {
+    workoutCheckinSaveError = saveError.message || 'Falha ao registrar check-in.';
+    console.error('Erro ao registrar check-in do treino:', saveError);
+    if (error) {
+      error.textContent = `Não foi possível registrar o check-in. Confira as regras publicCheckins no Firebase. ${workoutCheckinSaveError}`;
+      error.classList.remove('hidden');
+    }
+    if (status) status.textContent = 'O treino foi finalizado, mas o check-in ainda não foi salvo.';
+    if (retryButton) retryButton.classList.remove('hidden');
+  } finally {
+    workoutCheckinPublishing = false;
+    if (savePhotoButton) savePhotoButton.disabled = !pendingWorkoutCheckinPhoto || !pendingWorkoutCheckinPostId || Boolean(workoutCheckinSaveError);
+  }
+}
+
+function retryWorkoutCheckin() {
+  createFinishedWorkoutCheckin();
+}
+
+async function saveWorkoutCheckinPhoto() {
+  if (!authUser || !pendingWorkoutCheckinPostId || !pendingWorkoutCheckinPhoto || workoutCheckinPhotoSaving || workoutCheckinPhotoCompressing) return;
+  const photoDataUrl = pendingWorkoutCheckinPhoto;
+  const postId = pendingWorkoutCheckinPostId;
+  const button = document.getElementById('save-workout-checkin-photo');
+  const status = document.getElementById('workout-checkin-photo-status');
+  const error = document.getElementById('workout-checkin-error');
+  workoutCheckinPhotoSaving = true;
   if (button) {
     button.disabled = true;
-    button.textContent = 'Publicando...';
+    button.textContent = 'Salvando foto...';
   }
   if (error) {
     error.textContent = '';
@@ -1105,33 +1339,33 @@ async function publishWorkoutCheckin() {
   }
 
   try {
-    const checkin = { ...pendingWorkoutCheckin };
-    if (pendingWorkoutCheckinPhoto) checkin.photoDataUrl = pendingWorkoutCheckinPhoto;
-    await savePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, checkin);
-    pendingWorkoutCheckin = null;
-    pendingWorkoutCheckinPhoto = '';
-    workoutCheckinPublishing = false;
-    closeModal();
-    showToast('Check-in publicado!', 'success');
-    setTab('checkins');
-  } catch (publishError) {
-    console.error('Erro ao publicar check-in:', publishError);
-    workoutCheckinPublishing = false;
-    if (button) {
-      button.disabled = false;
-      button.textContent = 'Tentar publicar novamente';
-    }
+    await updatePublicWorkoutCheckinPhoto(appConfig.firebaseUrl, authUser, postId, photoDataUrl);
+    if (status) status.textContent = 'Foto anexada ao check-in.';
+    if (button) button.textContent = 'Foto salva';
+    if (currentTab === 'checkins') loadPublicWorkoutCheckins();
+    showToast('Foto salva no check-in!', 'success');
+  } catch (saveError) {
+    console.error('Erro ao anexar foto ao check-in:', saveError);
+    if (status) status.textContent = 'Não foi possível salvar a foto.';
     if (error) {
-      error.textContent = `Não foi possível publicar. Confira as regras publicCheckins do Firebase. ${publishError.message}`;
+      error.textContent = `Falha ao anexar foto. Confira as regras publicCheckins. ${saveError.message}`;
       error.classList.remove('hidden');
     }
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Tentar salvar foto';
+    }
+  } finally {
+    workoutCheckinPhotoSaving = false;
   }
 }
 
 function dismissWorkoutCheckin() {
-  if (workoutCheckinPublishing || workoutCheckinPhotoCompressing) return;
+  if (workoutCheckinPublishing || workoutCheckinPhotoCompressing || workoutCheckinPhotoSaving) return;
   pendingWorkoutCheckin = null;
   pendingWorkoutCheckinPhoto = '';
+  pendingWorkoutCheckinPostId = null;
+  workoutCheckinSaveError = '';
   closeModal();
 }
 

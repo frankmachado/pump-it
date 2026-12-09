@@ -15,10 +15,19 @@
       ".read": true,
       ".indexOn": ["createdAt"],
       "$postId": {
-        ".write": "auth != null && !data.exists() && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val()",
-        ".validate": "newData.hasChildren(['profileKey', 'profileName', 'workoutName', 'durationMin', 'totalWorkingDone', 'totalVolume', 'createdAt']) && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val() && ((newData.child('profileKey').val() === 'bakkari' && newData.child('profileName').val() === 'Bakkari') || (newData.child('profileKey').val() === 'raissa' && newData.child('profileName').val() === 'Raíssa'))",
+        ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val()) || (data.child('uid').val() === auth.uid && newData.child('uid').val() === auth.uid))",
+        ".validate": "newData.hasChildren(['uid', 'profileKey', 'profileName', 'workoutName', 'activityType', 'dateKey', 'durationMin', 'totalWorkingDone', 'totalVolume', 'createdAt']) && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val() && ((newData.child('profileKey').val() === 'bakkari' && newData.child('profileName').val() === 'Bakkari') || (newData.child('profileKey').val() === 'raissa' && newData.child('profileName').val() === 'Raíssa')) && (newData.child('activityType').val() === 'musculacao' || newData.child('activityType').val() === 'corrida' || newData.child('activityType').val() === 'caminhada' || newData.child('activityType').val() === 'ciclismo' || newData.child('activityType').val() === 'natacao' || newData.child('activityType').val() === 'outro')",
         "profileName": {
           ".validate": "newData.isString() && newData.val().length <= 40"
+        },
+        "activityType": {
+          ".validate": "newData.isString()"
+        },
+        "dateKey": {
+          ".validate": "newData.isString() && newData.val().length === 10"
+        },
+        "uid": {
+          ".validate": "newData.isString() && newData.val() === auth.uid"
         },
         "workoutName": {
           ".validate": "newData.isString() && newData.val().length <= 80"
@@ -34,6 +43,9 @@
         },
         "createdAt": {
           ".validate": "newData.isNumber() && newData.val() > 0"
+        },
+        "splitId": {
+          ".validate": "newData.isString() && newData.val().length <= 100"
         },
         "photoDataUrl": {
           ".validate": "newData.isString() && newData.val().length < 122880"
