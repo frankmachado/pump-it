@@ -45,6 +45,7 @@ let selectedCheckinDateKey = getLocalDateKey(new Date());
 let pendingWorkoutCheckin = null;
 let pendingWorkoutCheckinPhoto = '';
 let pendingWorkoutCheckinPostId = null;
+let pendingManualActivityCheckinPostId = null;
 let workoutCheckinPublishing = false;
 let workoutCheckinPhotoCompressing = false;
 let workoutCheckinPhotoSaving = false;
@@ -734,6 +735,95 @@ function renderCheckinsView() {
   `;
 }
 
+function openManualActivityCheckin() {
+  pendingManualActivityCheckinPostId = null;
+  const options = ACTIVITY_TYPES.map(type =>
+    `<option value="${type.id}">${type.label}</option>`
+  ).join('');
+  openModal(`
+    <div class="mb-4">
+      <h3 class="font-display text-lg font-black text-white">Registrar atividade</h3>
+      <p class="mt-1 text-xs text-slate-400">Use nos dias livres para corrida, caminhada ou outra atividade.</p>
+    </div>
+    <form onsubmit="saveManualActivityCheckin(event)" class="space-y-3">
+      <div>
+        <label for="manual-activity-type" class="mb-1 block text-xs font-bold text-slate-300">Atividade</label>
+        <select id="manual-activity-type" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white">
+          ${options}
+        </select>
+      </div>
+      <div>
+        <label for="manual-activity-name" class="mb-1 block text-xs font-bold text-slate-300">Detalhe (opcional)</label>
+        <input id="manual-activity-name" maxlength="80" placeholder="Ex.: corrida no parque" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+      </div>
+      <div>
+        <label for="manual-activity-duration" class="mb-1 block text-xs font-bold text-slate-300">Duração em minutos</label>
+        <input id="manual-activity-duration" type="number" min="1" max="1440" value="30" required class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
+      </div>
+      <p id="manual-activity-error" role="alert" class="hidden text-xs text-rose-300"></p>
+      <button id="save-manual-activity" type="submit" class="w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950">Salvar atividade</button>
+      <button type="button" onclick="cancelManualActivityCheckin()" class="w-full rounded-full bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
+    </form>
+  `);
+}
+
+async function saveManualActivityCheckin(event) {
+  event.preventDefault();
+  if (!authUser || !accountProfileKey) return;
+
+  const activityType = document.getElementById('manual-activity-type').value;
+  const durationMin = Number(document.getElementById('manual-activity-duration').value);
+  const nameInput = document.getElementById('manual-activity-name').value.trim();
+  const activity = ACTIVITY_TYPES.find(type => type.id === activityType);
+  if (!activity || !Number.isInteger(durationMin) || durationMin < 1 || durationMin > 1440) return;
+
+  const button = document.getElementById('save-manual-activity');
+  const error = document.getElementById('manual-activity-error');
+  if (button) {
+    button.disabled = true;
+    button.textContent = 'Salvando...';
+  }
+  if (error) {
+    error.textContent = '';
+    error.classList.add('hidden');
+  }
+
+  const checkin = {
+    profileKey: accountProfileKey,
+    profileName: getProfile().name,
+    workoutName: nameInput || activity.label,
+    activityType,
+    dateKey: getLocalDateKey(new Date()),
+    durationMin,
+    totalWorkingDone: 0,
+    totalVolume: 0,
+    createdAt: Date.now()
+  };
+  try {
+    pendingManualActivityCheckinPostId ||= makePublicCheckinId();
+    await savePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, checkin, pendingManualActivityCheckinPostId);
+    pendingManualActivityCheckinPostId = null;
+    closeModal();
+    showToast(`${activity.label} registrada!`, 'success');
+    loadPublicWorkoutCheckins();
+  } catch (saveError) {
+    console.error('Erro ao salvar atividade:', saveError);
+    if (button) {
+      button.disabled = false;
+      button.textContent = 'Tentar salvar novamente';
+    }
+    if (error) {
+      error.textContent = `Não foi possível registrar a atividade. Confira as regras publicCheckins no Firebase. ${saveError.message}`;
+      error.classList.remove('hidden');
+    }
+  }
+}
+
+function cancelManualActivityCheckin() {
+  pendingManualActivityCheckinPostId = null;
+  closeModal();
+}
+
 function updateHeaderAndNavUI() {
   const isBakkari = appConfig.activeProfile === 'bakkari';
   const btnB = document.getElementById('btn-profile-bakkari');
@@ -1097,7 +1187,7 @@ function finishWorkoutSession() {
   stopTimer();
   saveData(true);
   renderApp();
-  pendingWorkoutCheckin = {
+  pendingWorkoutCheckin = totalWorkingDone > 0 ? {
     profileKey: accountProfileKey,
     profileName: profile.name,
     splitId: split.id,
@@ -1108,8 +1198,8 @@ function finishWorkoutSession() {
     totalWorkingDone,
     totalVolume: Math.round(totalVolume),
     createdAt: Date.now()
-  };
-  pendingWorkoutCheckinPostId = makePublicCheckinId();
+  } : null;
+  pendingWorkoutCheckinPostId = pendingWorkoutCheckin ? makePublicCheckinId() : null;
   pendingWorkoutCheckinPhoto = '';
   workoutCheckinPublishing = false;
   workoutCheckinPhotoSaving = false;
@@ -1158,21 +1248,26 @@ function finishWorkoutSession() {
 
     <div class="rounded-2xl border border-brand/25 bg-surface-950/70 p-3 mb-4">
       <h4 class="text-xs font-extrabold text-white">📸 Foto do dia e check-in</h4>
-      <p id="workout-checkin-record-status" class="mt-1 text-[11px] text-slate-300">Registrando automaticamente como musculação...</p>
-      <p class="mt-1 text-[11px] text-slate-400">A foto é opcional; o check-in aparece na agenda mesmo sem foto.</p>
-      <label for="workout-checkin-photo" class="mt-3 block cursor-pointer rounded-xl bg-surface-850 px-4 py-3 text-center text-xs font-bold text-brand">
-        Escolher ou tirar foto
-      </label>
-      <input id="workout-checkin-photo" type="file" accept="image/*" capture="environment" onchange="handleWorkoutCheckinPhoto(event)" class="hidden" />
-      <p id="workout-checkin-photo-status" class="mt-2 text-center text-[11px] text-slate-400">Você também pode concluir sem foto.</p>
-      <div id="workout-checkin-photo-preview" class="mt-3"></div>
-      <p id="workout-checkin-error" role="alert" class="mt-2 hidden text-xs text-rose-300"></p>
-      <button id="save-workout-checkin-photo" onclick="saveWorkoutCheckinPhoto()" disabled class="mt-3 w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950 disabled:opacity-40">
-        Salvar foto no check-in
-      </button>
-      <button id="retry-workout-checkin" onclick="retryWorkoutCheckin()" class="mt-2 hidden w-full rounded-full bg-surface-850 py-2.5 text-xs font-bold text-amber-300">
-        Tentar registrar check-in novamente
-      </button>
+      ${pendingWorkoutCheckin ? `
+        <p id="workout-checkin-record-status" class="mt-1 text-[11px] text-slate-300">Registrando automaticamente como musculação...</p>
+        <p class="mt-1 text-[11px] text-slate-400">A foto é opcional; o check-in aparece na agenda mesmo sem foto.</p>
+        <label for="workout-checkin-photo" class="mt-3 block cursor-pointer rounded-xl bg-surface-850 px-4 py-3 text-center text-xs font-bold text-brand">
+          Escolher ou tirar foto
+        </label>
+        <input id="workout-checkin-photo" type="file" accept="image/*" capture="environment" onchange="handleWorkoutCheckinPhoto(event)" class="hidden" />
+        <p id="workout-checkin-photo-status" class="mt-2 text-center text-[11px] text-slate-400">Você também pode concluir sem foto.</p>
+        <div id="workout-checkin-photo-preview" class="mt-3"></div>
+        <p id="workout-checkin-error" role="alert" class="mt-2 hidden text-xs text-rose-300"></p>
+        <button id="save-workout-checkin-photo" onclick="saveWorkoutCheckinPhoto()" disabled class="mt-3 w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950 disabled:opacity-40">
+          Salvar foto no check-in
+        </button>
+        <button id="retry-workout-checkin" onclick="retryWorkoutCheckin()" class="mt-2 hidden w-full rounded-full bg-surface-850 py-2.5 text-xs font-bold text-amber-300">
+          Tentar registrar check-in novamente
+        </button>
+      ` : `
+        <p class="mt-1 text-[11px] text-amber-300">Nenhuma série válida foi concluída; não registrei um check-in de musculação.</p>
+        <button onclick="closeModal(); openManualActivityCheckin()" class="mt-3 w-full rounded-full bg-surface-850 py-3 text-xs font-bold text-brand">Registrar atividade manualmente</button>
+      `}
     </div>
 
     <button onclick="dismissWorkoutCheckin()" class="w-full rounded-full bg-surface-850 py-3.5 text-xs font-bold text-slate-300">
@@ -1620,6 +1715,7 @@ function openSplitFormModal(splitId = null) {
   const existing = splitId ? appData.sharedSplits.find(s => s.id === splitId) : null;
   const profile = getProfile();
   const currentOwner = existing ? (existing.owner || 'shared') : 'shared';
+  const selectedFocusGroups = existing?.focusGroups || [];
   openModal(`
     <div class="flex items-center justify-between mb-4">
       <h3 class="font-display text-lg font-black text-white">${existing ? 'Editar Ficha' : 'Nova Ficha de Treino'}</h3>
@@ -1637,6 +1733,18 @@ function openSplitFormModal(splitId = null) {
           <option value="${appConfig.activeProfile}" ${currentOwner === appConfig.activeProfile ? 'selected' : ''}>Somente ${profile.name}</option>
         </select>
       </div>
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-2">Grupos musculares trabalhados</label>
+        <div class="grid grid-cols-2 gap-2">
+          ${MUSCLE_FOCUS_OPTIONS.map(group => `
+            <label class="flex items-center gap-2 rounded-xl bg-surface-950 px-3 py-2 text-[11px] text-slate-300">
+              <input type="checkbox" name="split-focus-group" value="${group.id}" ${selectedFocusGroups.includes(group.id) ? 'checked' : ''} class="accent-emerald-500" />
+              ${group.label}
+            </label>
+          `).join('')}
+        </div>
+        <p class="mt-1 text-[10px] text-slate-500">A agenda usa esses grupos para avisar sobre treinos repetidos em dias seguidos.</p>
+      </div>
       <button type="submit" class="w-full py-3.5 rounded-full bg-brand text-slate-950 font-extrabold text-xs">
         Salvar Ficha
       </button>
@@ -1648,6 +1756,7 @@ function saveSplitForm(event, splitId) {
   event.preventDefault();
   const name = document.getElementById('split-form-name').value.trim();
   const owner = document.getElementById('split-form-owner')?.value || 'shared';
+  const focusGroups = [...document.querySelectorAll('input[name="split-focus-group"]:checked')].map(input => input.value);
   if (!name) return;
 
   if (splitId) {
@@ -1655,9 +1764,10 @@ function saveSplitForm(event, splitId) {
     if (split) {
       split.name = name;
       split.owner = owner;
+      split.focusGroups = focusGroups;
     }
   } else {
-    const newSplit = { id: 'split_' + Date.now(), name, owner, exercises: [] };
+    const newSplit = { id: 'split_' + Date.now(), name, owner, focusGroups, exercises: [] };
     appData.sharedSplits.push(newSplit);
     appConfig.selectedSplitId = newSplit.id;
   }
@@ -1669,6 +1779,12 @@ function saveSplitForm(event, splitId) {
 
 function deleteSplit(splitId) {
   appData.sharedSplits = appData.sharedSplits.filter(s => s.id !== splitId);
+  const profile = getProfile();
+  if (Array.isArray(profile.weeklySchedule)) {
+    profile.weeklySchedule = profile.weeklySchedule.map(entry =>
+      entry.splitId === splitId ? { ...entry, splitId: '' } : entry
+    );
+  }
   if (appConfig.selectedSplitId === splitId) {
     const nextVisible = getVisibleSplits();
     appConfig.selectedSplitId = nextVisible[0]?.id || '';
@@ -1769,6 +1885,131 @@ function deleteExercise(splitId, exId) {
   showToast('Exercício removido.', 'info');
 }
 
+function getProfileWeeklySchedule() {
+  const saved = getProfile().weeklySchedule;
+  if (Array.isArray(saved) && saved.length === 7) {
+    return WEEKLY_PLAN_DAYS.map(({ day }) =>
+      saved.find(entry => entry.day === day) || { day, splitId: '' }
+    );
+  }
+  return WEEKLY_PLAN_DAYS.map(({ day }, index) => ({
+    day,
+    splitId: index < 5 ? '' : 'free'
+  }));
+}
+
+function getWeeklyPlanSelectionFromForm() {
+  return WEEKLY_PLAN_DAYS.map(({ day }) => ({
+    day,
+    splitId: document.getElementById(`weekly-plan-${day}`)?.value || ''
+  }));
+}
+
+function validateWeeklyPlan(schedule, splits) {
+  const workoutDays = schedule.filter(entry => entry.splitId && entry.splitId !== 'free');
+  const freeDays = schedule.filter(entry => entry.splitId === 'free');
+  if (schedule.some(entry => !entry.splitId) || workoutDays.length !== 5 || freeDays.length !== 2) {
+    return { error: 'Escolha uma ficha para 5 dias e deixe exatamente 2 dias livres.', warnings: [] };
+  }
+  if (new Set(workoutDays.map(entry => entry.splitId)).size !== 5) {
+    return { error: 'Selecione 5 fichas diferentes, uma para cada dia de treino.', warnings: [] };
+  }
+  if (workoutDays.some(entry => !splits.some(split => split.id === entry.splitId))) {
+    return { error: 'Uma ficha selecionada não está mais disponível. Atualize a agenda.', warnings: [] };
+  }
+
+  const byDay = new Map(schedule.map(entry => [entry.day, entry.splitId]));
+  const warnings = [];
+  WEEKLY_PLAN_DAYS.forEach((day, index) => {
+    const nextDay = WEEKLY_PLAN_DAYS[(index + 1) % WEEKLY_PLAN_DAYS.length];
+    const splitId = byDay.get(day.day);
+    const nextSplitId = byDay.get(nextDay.day);
+    if (!splitId || splitId === 'free' || !nextSplitId || nextSplitId === 'free') return;
+    const first = splits.find(split => split.id === splitId);
+    const second = splits.find(split => split.id === nextSplitId);
+    const overlap = (first?.focusGroups || []).filter(group => (second?.focusGroups || []).includes(group));
+    if (overlap.length) {
+      const labels = overlap.map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group);
+      warnings.push(`${day.label}/${nextDay.label}: ${labels.join(', ')}`);
+    }
+  });
+  return { error: '', warnings };
+}
+
+function updateWeeklyPlanMessage() {
+  const message = document.getElementById('weekly-plan-message');
+  if (!message) return;
+  const validation = validateWeeklyPlan(getWeeklyPlanSelectionFromForm(), getVisibleSplits());
+  if (validation.error) {
+    message.textContent = validation.error;
+    message.className = 'mt-3 text-[11px] text-amber-300';
+  } else if (validation.warnings.length) {
+    message.textContent = `Atenção à recuperação: ${validation.warnings.join(' • ')}`;
+    message.className = 'mt-3 text-[11px] text-rose-300';
+  } else {
+    message.textContent = 'Divisão equilibrada: 5 treinos e 2 dias livres.';
+    message.className = 'mt-3 text-[11px] text-brand';
+  }
+}
+
+function saveWeeklySchedule(event) {
+  event.preventDefault();
+  const schedule = getWeeklyPlanSelectionFromForm();
+  const validation = validateWeeklyPlan(schedule, getVisibleSplits());
+  if (validation.error) {
+    showToast(validation.error, 'error');
+    return;
+  }
+
+  getProfile().weeklySchedule = schedule;
+  saveData(true);
+  renderApp();
+  showToast(
+    validation.warnings.length
+      ? `Agenda salva. Revise os grupos repetidos: ${validation.warnings.join(' • ')}`
+      : 'Agenda semanal salva: 5 treinos e 2 dias livres.',
+    validation.warnings.length ? 'info' : 'success'
+  );
+}
+
+function renderWeeklyScheduleCard(profile, visibleSplits) {
+  const schedule = getProfileWeeklySchedule();
+  const validation = validateWeeklyPlan(schedule, visibleSplits);
+  return `
+    <section class="glass-card rounded-3xl p-4 mb-4">
+      <div class="mb-3">
+        <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Planejamento semanal • ${escapeHtml(profile.name)}</span>
+        <h3 class="font-display text-lg font-black text-white">5 treinos + 2 dias livres</h3>
+        <p class="mt-1 text-[11px] text-slate-400">Atribua uma ficha diferente a cada um dos 5 dias de treino. Os 2 dias restantes ficam livres para atividade opcional.</p>
+        ${visibleSplits.length < 5 ? `<p class="mt-2 text-[11px] text-amber-300">Crie mais ${5 - visibleSplits.length} ficha(s) para completar a agenda de cinco treinos.</p>` : ''}
+      </div>
+      <form onsubmit="saveWeeklySchedule(event)" class="space-y-2">
+        ${WEEKLY_PLAN_DAYS.map(({ day, label }) => {
+          const entry = schedule.find(item => item.day === day);
+          const selectedValue = entry?.splitId || '';
+          return `
+            <label class="flex items-center gap-3 rounded-xl bg-surface-950/75 px-3 py-2">
+              <span class="w-16 shrink-0 text-xs font-bold text-slate-300">${label}</span>
+              <select id="weekly-plan-${day}" onchange="updateWeeklyPlanMessage()" class="min-w-0 flex-1 bg-surface-900 rounded-lg px-2 py-2 text-xs text-white outline-none">
+                <option value="" ${selectedValue === '' ? 'selected' : ''}>Escolha uma ficha</option>
+                <option value="free" ${selectedValue === 'free' ? 'selected' : ''}>Dia livre</option>
+                ${visibleSplits.map(split => {
+                  const focusLabels = (split.focusGroups || [])
+                    .map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group)
+                    .join(' + ');
+                  return `<option value="${escapeAttr(split.id)}" ${selectedValue === split.id ? 'selected' : ''}>${escapeHtml(split.name)}${focusLabels ? ` • ${escapeHtml(focusLabels)}` : ''}</option>`;
+                }).join('')}
+              </select>
+            </label>
+          `;
+        }).join('')}
+        <p id="weekly-plan-message" class="mt-3 text-[11px] ${validation.error ? 'text-amber-300' : validation.warnings.length ? 'text-rose-300' : 'text-brand'}">${escapeHtml(validation.error || (validation.warnings.length ? `Atenção à recuperação: ${validation.warnings.join(' • ')}` : 'Divisão equilibrada: 5 treinos e 2 dias livres.'))}</p>
+        <button type="submit" class="w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950">Salvar agenda semanal</button>
+      </form>
+    </section>
+  `;
+}
+
 function renderFichasView() {
   const profile = getProfile();
   const visibleSplits = getVisibleSplits();
@@ -1782,6 +2023,8 @@ function renderFichasView() {
         + Nova Ficha
       </button>
     </div>
+
+    ${renderWeeklyScheduleCard(profile, visibleSplits)}
 
     ${visibleSplits.length === 0 ? `
       <div class="glass-card rounded-3xl p-6 text-center space-y-3">
@@ -1806,6 +2049,9 @@ function renderFichasView() {
                     </span>
                   </div>
                   <span class="text-[11px] text-slate-400">${split.exercises.length} exercícios</span>
+                  ${(split.focusGroups || []).length ? `
+                    <p class="mt-1 text-[10px] text-brand">${escapeHtml(split.focusGroups.map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group).join(' • '))}</p>
+                  ` : ''}
                 </div>
                 <div class="flex items-center gap-1.5">
                   <button onclick="openExerciseFormModal('${split.id}')" class="px-3 py-1.5 rounded-full bg-brand/15 text-brand text-xs font-extrabold">+ Exercício</button>
@@ -2783,10 +3029,18 @@ Object.assign(window, {
   clearCoachChat,
   selectChartExercise,
   refreshPublicWorkoutCheckins,
+  changeCheckinMonth,
+  selectCheckinCalendarDay,
+  openManualActivityCheckin,
+  saveManualActivityCheckin,
+  cancelManualActivityCheckin,
   handleWorkoutCheckinPhoto,
   clearWorkoutCheckinPhoto,
-  publishWorkoutCheckin,
+  saveWorkoutCheckinPhoto,
+  retryWorkoutCheckin,
   dismissWorkoutCheckin,
+  updateWeeklyPlanMessage,
+  saveWeeklySchedule,
   saveGeneralSettings,
   saveFirebaseAuthSettings,
   assignAccountProfile,
