@@ -85,53 +85,55 @@ const MUSCLE_FOCUS_OPTIONS = [
   { id: 'quadriceps', label: 'Quadríceps' },
   { id: 'posterior', label: 'Posterior de coxa' },
   { id: 'gluteos', label: 'Glúteos' },
+  { id: 'quadril', label: 'Quadril' },
   { id: 'panturrilhas', label: 'Panturrilhas' },
   { id: 'abdomen', label: 'Abdômen' }
 ];
-const AI_WORKOUT_SEQUENCE = [
-  { type: 'leg1', label: 'Leg 1', region: 'lower', requiredGroups: ['quadriceps', 'panturrilhas'] },
-  { type: 'push', label: 'Push', region: 'upper', requiredGroups: ['peito', 'triceps'] },
-  { type: 'pull', label: 'Pull', region: 'upper', requiredGroups: ['costas', 'biceps', 'ombro_posterior'] },
-  { type: 'leg2', label: 'Leg 2', region: 'lower', requiredGroups: ['posterior', 'gluteos'] },
-  { type: 'upper', label: 'Upper Foco', region: 'upper', requiredGroups: [] }
-];
-const LOWER_BODY_GROUPS = new Set(['quadriceps', 'posterior', 'gluteos', 'panturrilhas']);
+const WORKOUT_SESSION_COUNT = 5;
+const LOWER_BODY_GROUPS = new Set(['quadriceps', 'posterior', 'gluteos', 'quadril', 'panturrilhas']);
 const UPPER_BODY_GROUPS = new Set(['peito', 'costas', 'ombros', 'ombro_posterior', 'biceps', 'triceps']);
 const CORE_GROUPS = new Set(['abdomen']);
 
-function isValidAiWorkoutProgram(workouts, requireExerciseRegions = true) {
-  if (!Array.isArray(workouts) || workouts.length !== AI_WORKOUT_SEQUENCE.length) return false;
+function canonicalMuscleGroup(group) {
+  return group === 'ombro_posterior' ? 'ombros' : group;
+}
+
+function isValidAiWorkoutProgram(workouts) {
+  if (!Array.isArray(workouts) || workouts.length !== WORKOUT_SESSION_COUNT) return false;
+  if (new Set(workouts.map(workout =>
+    typeof workout?.splitName === 'string' ? workout.splitName.trim().toLowerCase() : ''
+  )).size !== WORKOUT_SESSION_COUNT) return false;
   const knownGroups = new Set(MUSCLE_FOCUS_OPTIONS.map(group => group.id));
 
   return workouts.every((workout, index) => {
-    const expected = AI_WORKOUT_SEQUENCE[index];
     if (
       !workout ||
       workout.sequence !== index + 1 ||
-      workout.workoutType !== expected.type ||
+      'workoutType' in workout ||
       typeof workout.splitName !== 'string' ||
       !workout.splitName.trim() ||
       !Array.isArray(workout.focusGroups) ||
+      workout.focusGroups.length === 0 ||
       !Array.isArray(workout.exercises) ||
       workout.exercises.length === 0
     ) return false;
 
     const focusGroups = new Set(workout.focusGroups);
+    const hasLowerFocus = workout.focusGroups.some(group => LOWER_BODY_GROUPS.has(group));
+    const hasUpperFocus = workout.focusGroups.some(group => UPPER_BODY_GROUPS.has(group));
+    const workoutRegion = hasLowerFocus && !hasUpperFocus ? 'lower' : hasUpperFocus && !hasLowerFocus ? 'upper' : null;
     if (
       focusGroups.size !== workout.focusGroups.length ||
       workout.focusGroups.some(group => !knownGroups.has(group)) ||
-      expected.requiredGroups.some(group => !focusGroups.has(group)) ||
-      (expected.region === 'upper' && workout.focusGroups.some(group => LOWER_BODY_GROUPS.has(group))) ||
-      (expected.region === 'lower' && workout.focusGroups.some(group => UPPER_BODY_GROUPS.has(group)))
+      !workoutRegion
     ) return false;
 
-    if (expected.type === 'upper' && !workout.focusGroups.some(group => UPPER_BODY_GROUPS.has(group))) return false;
-
-    return workout.exercises.every(exercise => {
-      if (!exercise || typeof exercise.name !== 'string' || !exercise.name.trim()) return false;
-      if (!requireExerciseRegions) return true;
+    const validExercises = workout.exercises.every(exercise => {
       if (
-        ![expected.region, 'core'].includes(exercise.region) ||
+        !exercise ||
+        typeof exercise.name !== 'string' ||
+        !exercise.name.trim() ||
+        ![workoutRegion, 'core'].includes(exercise.region) ||
         !Array.isArray(exercise.muscleGroups) ||
         exercise.muscleGroups.length === 0
       ) return false;
@@ -143,6 +145,10 @@ function isValidAiWorkoutProgram(workouts, requireExerciseRegions = true) {
           (exercise.region === 'core' && CORE_GROUPS.has(group)))
       );
     });
+    if (!validExercises) return false;
+    return index === 0 || !workouts[index - 1].focusGroups.some(group =>
+      workout.focusGroups.some(nextGroup => canonicalMuscleGroup(nextGroup) === canonicalMuscleGroup(group))
+    );
   });
 }
 
@@ -2683,6 +2689,7 @@ async function generateAiPlanFromGoal(event) {
   const prefs = document.getElementById('ai-goal-prefs').value.trim();
   const availableFoods = document.getElementById('ai-goal-pantry').value.trim();
   const trainingSetup = document.getElementById('ai-goal-training-setup').value.trim();
+  const trainingFocus = document.getElementById('ai-goal-training-focus').value.trim();
   const includeWorkout = document.getElementById('ai-goal-include-workout').checked;
 
   aiLoading = true;
@@ -2694,13 +2701,19 @@ Objetivo selecionado: ${objective}. Dados e nível de atividade: ${stats || 'Nã
 Preferências, restrições ou alimentos que gosta: ${prefs || 'Não informado'}.
 Alimentos disponíveis em casa: ${availableFoods || 'não informados'}.
 Experiência e equipamentos de treino disponíveis: ${trainingSetup || 'não informados'}.
+Prioridade ou área muscular desejada: ${trainingFocus || 'não especificada; distribua os focos de forma equilibrada com base no objetivo e perfil'}.
 As refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes.
 ${includeWorkout
-    ? `Gere obrigatoriamente 5 sessões ativas, em sequência fixa: 1 Leg 1 (quadríceps/panturrilhas), 2 Push (peito/ombros/tríceps), 3 Pull (costas/bíceps/ombro posterior), 4 Leg 2 (posteriores/glúteos) e 5 Upper Foco (grupos superiores complementares ao objetivo). A agenda do app terá exatamente 2 dias livres, fora de suggestedWorkouts; não inclua sessões livres nesse array. Considere objetivo, experiência, equipamentos disponíveis e dados informados para ajustar volume, intensidade e exercícios.
-REGRA ANATÔMICA OBRIGATÓRIA: nunca misture exercícios ou grupos de membros inferiores (quadríceps, posteriores, glúteos, panturrilhas) com membros superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão. Cada exercício deve informar region e muscleGroups corretos; use region "core" apenas para abdômen. Não classifique um exercício incorretamente para contornar a regra. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.`
+    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5. Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
+REGRA ANATÔMICA OBRIGATÓRIA: nunca misture exercícios ou grupos de membros inferiores (quadríceps, posteriores, glúteos, quadril, panturrilhas) com membros superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão. Cada exercício deve informar region e muscleGroups corretos; use region "core" apenas para abdômen. Não classifique um exercício incorretamente para contornar a regra. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.`
     : 'Retorne suggestedWorkouts como array vazio e não gere sessões de treino.'}
 Não invente dados pessoais que não foram fornecidos.`;
-    const workoutSystemInstruction = `Você gera planos para o Pump It e deve seguir o objetivo selecionado e os dados fornecidos. Se a solicitação incluir treinos, produza exatamente 5 sessões ordenadas: Leg 1, Push, Pull, Leg 2 e Upper Foco. A agenda do app reserva exatamente 2 dias livres fora dessas sessões. Nunca misture exercícios/grupos de membros superiores com inferiores no mesmo dia; cada exercício deve declarar region (upper, lower ou core) e muscleGroups coerentes. Leg 1 e Leg 2 são apenas inferiores; Push, Pull e Upper Foco são apenas superiores; abdomen/core pode acompanhar qualquer sessão. Ajuste volume, intensidade e seleção dos exercícios ao objetivo, experiência e equipamentos. Preserve sem alterações a estrutura de dailyTargets, mealsPlan, strategyTip e alternativas da dieta; retorne somente os campos definidos no schema JSON.`;
+    const workoutSystemInstruction = `Para gerar treinos, obedeça somente a estas regras universais:
+1. Gere exatamente 5 sessões ativas; a agenda terá 2 dias livres/descanso configuráveis.
+2. Nunca misture exercícios de membros inferiores (pernas, glúteos, quadril, panturrilhas) e superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão.
+3. Use a prioridade muscular descrita pelo usuário, objetivo, dados e perfil ${profile.name} para decidir dinamicamente quantos dias serão inferiores ou superiores. Nomeie e subdivida cada sessão pelo foco muscular específico; não aplique uma divisão padrão.
+4. Ordene as sessões para alternar regiões ou ênfases e assegurar recuperação: nenhum grupo muscular pode ser treinado em sessões consecutivas.
+Cada exercício deve declarar region (upper, lower ou core) e muscleGroups coerentes; region core é somente para abdômen. Preserve exatamente a estrutura da dieta (dailyTargets, mealsPlan, strategyTip e alternatives) e retorne somente os campos definidos no schema JSON.`;
     const payload = {
       systemInstruction: { parts: [{ text: workoutSystemInstruction }] },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -2735,7 +2748,6 @@ Não invente dados pessoais que não foram fornecidos.`;
                 type: 'OBJECT',
                 properties: {
                   sequence: { type: 'NUMBER' },
-                  workoutType: { type: 'STRING', enum: AI_WORKOUT_SEQUENCE.map(workout => workout.type) },
                   splitName: { type: 'STRING' },
                   focusGroups: {
                     type: 'ARRAY',
@@ -2760,7 +2772,7 @@ Não invente dados pessoais que não foram fornecidos.`;
                     }
                   }
                 },
-                required: ['sequence', 'workoutType', 'splitName', 'focusGroups', 'exercises']
+                required: ['sequence', 'splitName', 'focusGroups', 'exercises']
               },
             }
           },
@@ -2790,7 +2802,7 @@ Não invente dados pessoais que não foram fornecidos.`;
     showToast('Plano personalizado gerado!', 'success');
   } catch (err) {
     console.error('Falha ao gerar plano personalizado:', err);
-    const fallbackPlan = buildLocalFallbackPlan(profile.name, objective, stats, prefs, includeWorkout, availableFoods, trainingSetup);
+    const fallbackPlan = buildLocalFallbackPlan(profile.name, objective, stats, prefs, includeWorkout, availableFoods, trainingSetup, trainingFocus);
     nut.goal = { objective, ...fallbackPlan.dailyTargets };
     nut.dietPlan = fallbackPlan;
     saveData(true);
@@ -2815,7 +2827,6 @@ function applyAiWorkoutToFichas() {
     name: workout.splitName || `Treino ${String.fromCharCode(65 + splitIndex)} (${profile.name})`,
     owner: appConfig.activeProfile,
     weeklySequence: splitIndex + 1,
-    workoutType: workout.workoutType,
     focusGroups: workout.focusGroups.filter(group => MUSCLE_FOCUS_OPTIONS.some(option => option.id === group)),
     exercises: workout.exercises.map((ex, exerciseIndex) => ({
       id: `ex_ai_${createdAt}_${splitIndex}_${exerciseIndex}`,
@@ -2859,7 +2870,7 @@ async function sendCoachChatMessage(event) {
     const splitsSummary = visibleSplits.length > 0
       ? visibleSplits.map(s => `${s.name} (${s.exercises.map(e => e.name).join(', ')})`).join(' | ')
       : 'Nenhuma ficha montada ainda';
-    const systemInstruction = `Você é o Coach IA do app Pump It, especialista em nutrição esportiva e musculação. Você está conversando com ${profile.name}. Objetivo: ${nut.goal.objective}. Meta diária: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína, ${nut.goal.carbs}g carbo, ${nut.goal.fat}g gordura. Fichas atuais: ${splitsSummary}. Seja prático e direto em português. Ao gerar/recomendar uma divisão semanal, use 5 sessões nesta ordem fixa: Leg 1, Push, Pull, Leg 2, Upper Foco, além de 2 dias livres. Nunca misture exercícios de membros inferiores (quadríceps, posteriores, glúteos, panturrilhas) com superiores (peito, costas, ombros, bíceps, tríceps) no mesmo dia. Ajuste volume e intensidade ao objetivo e dados da pessoa.`;
+    const systemInstruction = `Você é o Coach IA do app Pump It, especialista em nutrição esportiva e musculação. Você está conversando com ${profile.name}. Objetivo: ${nut.goal.objective}. Meta diária: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína, ${nut.goal.carbs}g carbo, ${nut.goal.fat}g gordura. Fichas atuais: ${splitsSummary}. Seja prático e direto em português. Ao gerar treinos, siga estas regras: (1) 5 sessões ativas e 2 dias livres configuráveis; (2) nunca misture membros superiores e inferiores na mesma sessão; (3) decida dinamicamente a proporção e subdivisão dos focos pela prioridade do usuário, pelo objetivo e pelo perfil ${profile.name}, nomeando cada sessão conforme seu foco específico, sem divisão padrão; (4) ordene as sessões para alternar regiões ou ênfases e não repetir um grupo muscular em sessões consecutivas.`;
 
     const recentTurns = nut.chatHistory.slice(-8).map(m => ({
       role: m.role === 'user' ? 'user' : 'model',
@@ -2892,7 +2903,7 @@ function renderDietaView() {
   const nut = profile.nutrition;
   const plan = nut.dietPlan;
   const suggestedWorkouts = Array.isArray(plan?.suggestedWorkouts) ? plan.suggestedWorkouts : [];
-  const hasImportableWorkoutProgram = isValidAiWorkoutProgram(suggestedWorkouts, false);
+  const hasImportableWorkoutProgram = isValidAiWorkoutProgram(suggestedWorkouts);
   const subTab = appConfig.dietaSubTab || 'plano';
   const today = new Date().toISOString().slice(0, 10);
   const todayMeals = nut.meals.filter(m => m.date === today);
@@ -3011,6 +3022,11 @@ function renderDietaView() {
         </div>
 
         <div>
+          <label class="block text-xs font-bold text-slate-300 mb-1">Prioridade ou foco muscular</label>
+          <input type="text" id="ai-goal-training-focus" placeholder="Ex: glúteos/quadril ou ombros/costas/braços" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+        </div>
+
+        <div>
           <label class="block text-xs font-bold text-slate-300 mb-1">Preferências ou Alimentos que Gosta</label>
           <input type="text" id="ai-goal-prefs" placeholder="Ex: 4 refeições/dia, frango, ovos, arroz, aveia" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
         </div>
@@ -3023,7 +3039,7 @@ function renderDietaView() {
 
         <label class="flex items-center gap-2 text-xs text-slate-300 pt-1 cursor-pointer">
           <input type="checkbox" id="ai-goal-include-workout" checked class="accent-emerald-400 w-4 h-4 rounded" />
-          <span>Sugerir cinco fichas diferentes e dois dias livres para ${profile.name}</span>
+          <span>Gerar cinco fichas adaptadas ao foco muscular e dois dias livres para ${profile.name}</span>
         </label>
 
         <button type="submit" ${aiLoading ? 'disabled' : ''} class="w-full py-3.5 rounded-full bg-brand hover:bg-brand-hover text-slate-950 font-display font-black text-xs shadow-lg shadow-emerald-500/20 disabled:opacity-50">

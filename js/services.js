@@ -280,7 +280,225 @@ export function parseAiJson(rawText) {
   return JSON.parse(cleaned);
 }
 
-export function buildLocalFallbackPlan(profileName, objective, stats, prefs, includeWorkout, availableFoods = '', trainingSetup = '') {
+function buildLocalFallbackWorkouts(trainingFocus = '') {
+  const focus = trainingFocus.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const lowerTerms = [/glute/, /quadril/, /quadriceps?/, /perna/, /coxa/, /panturrilha/, /posterior de (?:coxa|perna)/];
+  const upperTerms = [/peito/, /costas/, /ombro/, /biceps?/, /triceps?/, /bracos?/];
+  const lowerScore = lowerTerms.filter(term => term.test(focus)).length;
+  const upperScore = upperTerms.filter(term => term.test(focus)).length;
+  const lowerPriority = lowerScore > upperScore;
+  const upperPriority = upperScore > lowerScore;
+  const focusLowerGlutes = /glute|quadril/.test(focus);
+  const focusLowerQuads = /quadriceps?|coxa/.test(focus);
+  const focusUpperShouldersBack = /ombro|costas/.test(focus);
+  const focusUpperArms = /biceps?|triceps?|bracos?/.test(focus);
+  const regions = lowerPriority
+    ? ['lower', 'upper', 'lower', 'upper', 'lower']
+    : ['upper', 'lower', 'upper', 'lower', 'upper'];
+
+  const exercise = (name, region, muscleGroup, workingSets = 3, repsRange = '8-12 repetições') => ({
+    name,
+    warmupSets: 0,
+    workingSets,
+    repsRange,
+    region,
+    muscleGroups: [muscleGroup]
+  });
+  const lowerRoutines = focusLowerGlutes
+    ? [
+        {
+          splitName: 'Inferior A • Foco Glúteo e Quadril',
+          focusGroups: ['gluteos', 'posterior'],
+          exercises: [
+            exercise('Elevação pélvica', 'lower', 'gluteos'),
+            exercise('Abdução de quadril', 'lower', 'gluteos', 3, '12-15 repetições'),
+            exercise('Levantamento romeno', 'lower', 'posterior')
+          ]
+        },
+        {
+          splitName: 'Inferior B • Foco Quadríceps',
+          focusGroups: ['quadriceps', 'panturrilhas'],
+          exercises: [
+            exercise('Agachamento ou leg press', 'lower', 'quadriceps'),
+            exercise('Cadeira extensora', 'lower', 'quadriceps', 3, '10-15 repetições'),
+            exercise('Panturrilha em pé', 'lower', 'panturrilhas', 4, '10-15 repetições')
+          ]
+        },
+        {
+          splitName: 'Inferior C • Foco Posterior e Glúteos',
+          focusGroups: ['posterior', 'gluteos'],
+          exercises: [
+            exercise('Levantamento romeno', 'lower', 'posterior'),
+            exercise('Mesa flexora', 'lower', 'posterior', 3, '10-15 repetições'),
+            exercise('Coice na polia', 'lower', 'gluteos', 3, '12-15 repetições')
+          ]
+        }
+      ]
+    : focusLowerQuads
+      ? [
+          {
+            splitName: 'Inferior A • Foco Quadríceps',
+            focusGroups: ['quadriceps', 'panturrilhas'],
+            exercises: [
+              exercise('Agachamento ou leg press', 'lower', 'quadriceps'),
+              exercise('Cadeira extensora', 'lower', 'quadriceps', 3, '10-15 repetições'),
+              exercise('Panturrilha em pé', 'lower', 'panturrilhas', 4, '10-15 repetições')
+            ]
+          },
+          {
+            splitName: 'Inferior B • Foco Glúteos e Posteriores',
+            focusGroups: ['gluteos', 'posterior'],
+            exercises: [
+              exercise('Elevação pélvica', 'lower', 'gluteos'),
+              exercise('Levantamento romeno', 'lower', 'posterior'),
+              exercise('Mesa flexora', 'lower', 'posterior', 3, '10-15 repetições')
+            ]
+          },
+          {
+            splitName: 'Inferior C • Quadríceps e Glúteos',
+            focusGroups: ['quadriceps', 'gluteos'],
+            exercises: [
+              exercise('Afundo ou passada', 'lower', 'quadriceps', 3, '8-12 por perna'),
+              exercise('Agachamento', 'lower', 'quadriceps'),
+              exercise('Abdução de quadril', 'lower', 'gluteos', 3, '12-15 repetições')
+            ]
+          }
+        ]
+      : [
+          {
+            splitName: 'Inferior A • Quadríceps e Panturrilhas',
+            focusGroups: ['quadriceps', 'panturrilhas'],
+            exercises: [
+              exercise('Agachamento ou leg press', 'lower', 'quadriceps'),
+              exercise('Cadeira extensora', 'lower', 'quadriceps', 3, '10-15 repetições'),
+              exercise('Panturrilha em pé', 'lower', 'panturrilhas', 4, '10-15 repetições')
+            ]
+          },
+          {
+            splitName: 'Inferior B • Posteriores e Glúteos',
+            focusGroups: ['posterior', 'gluteos'],
+            exercises: [
+              exercise('Levantamento romeno', 'lower', 'posterior'),
+              exercise('Mesa flexora', 'lower', 'posterior', 3, '10-15 repetições'),
+              exercise('Elevação pélvica', 'lower', 'gluteos')
+            ]
+          },
+          {
+            splitName: 'Inferior C • Foco complementar',
+            focusGroups: ['quadriceps', 'gluteos'],
+            exercises: [
+              exercise('Afundo ou passada', 'lower', 'quadriceps', 3, '8-12 por perna'),
+              exercise('Agachamento', 'lower', 'quadriceps'),
+              exercise('Abdução de quadril', 'lower', 'gluteos', 3, '12-15 repetições')
+            ]
+          }
+        ];
+  const upperRoutines = focusUpperShouldersBack
+    ? [
+        {
+          splitName: 'Superior A • Foco Ombros e Costas',
+          focusGroups: ['ombros', 'costas'],
+          exercises: [
+            exercise('Desenvolvimento com halteres', 'upper', 'ombros'),
+            exercise('Remada baixa', 'upper', 'costas'),
+            exercise('Elevação lateral', 'upper', 'ombros', 3, '12-15 repetições')
+          ]
+        },
+        {
+          splitName: 'Superior B • Foco Costas e Bíceps',
+          focusGroups: ['costas', 'biceps', 'ombro_posterior'],
+          exercises: [
+            exercise('Puxada frontal', 'upper', 'costas'),
+            exercise('Face pull', 'upper', 'ombro_posterior', 3, '12-15 repetições'),
+            exercise('Rosca direta', 'upper', 'biceps', 3, '10-15 repetições')
+          ]
+        },
+        {
+          splitName: 'Superior C • Foco Braços e Ombros',
+          focusGroups: ['biceps', 'triceps', 'ombros'],
+          exercises: [
+            exercise('Rosca alternada', 'upper', 'biceps'),
+            exercise('Tríceps na polia', 'upper', 'triceps'),
+            exercise('Elevação lateral', 'upper', 'ombros', 3, '12-15 repetições')
+          ]
+        }
+      ]
+    : focusUpperArms
+      ? [
+          {
+            splitName: 'Superior A • Foco Braços',
+            focusGroups: ['biceps', 'triceps'],
+            exercises: [
+              exercise('Rosca direta', 'upper', 'biceps'),
+              exercise('Tríceps na polia', 'upper', 'triceps'),
+              exercise('Rosca martelo', 'upper', 'biceps', 3, '10-15 repetições')
+            ]
+          },
+          {
+            splitName: 'Superior B • Foco Ombros e Peito',
+            focusGroups: ['ombros', 'peito'],
+            exercises: [
+              exercise('Desenvolvimento com halteres', 'upper', 'ombros'),
+              exercise('Supino inclinado', 'upper', 'peito'),
+              exercise('Elevação lateral', 'upper', 'ombros', 3, '12-15 repetições')
+            ]
+          },
+          {
+            splitName: 'Superior C • Costas e Braços',
+            focusGroups: ['costas', 'biceps', 'triceps'],
+            exercises: [
+              exercise('Remada baixa', 'upper', 'costas'),
+              exercise('Rosca alternada', 'upper', 'biceps'),
+              exercise('Tríceps francês', 'upper', 'triceps')
+            ]
+          }
+        ]
+      : [
+          {
+            splitName: 'Superior A • Foco Peito e Ombros',
+            focusGroups: ['peito', 'ombros', 'triceps'],
+            exercises: [
+              exercise('Supino reto', 'upper', 'peito'),
+              exercise('Desenvolvimento com halteres', 'upper', 'ombros'),
+              exercise('Tríceps na polia', 'upper', 'triceps')
+            ]
+          },
+          {
+            splitName: 'Superior B • Foco Costas e Braços',
+            focusGroups: ['costas', 'biceps', 'ombro_posterior'],
+            exercises: [
+              exercise('Puxada frontal', 'upper', 'costas'),
+              exercise('Face pull', 'upper', 'ombro_posterior', 3, '12-15 repetições'),
+              exercise('Rosca direta', 'upper', 'biceps')
+            ]
+          },
+          {
+            splitName: 'Superior C • Foco Complementar',
+            focusGroups: ['peito', 'costas', 'ombros'],
+            exercises: [
+              exercise('Supino inclinado', 'upper', 'peito', 2, '10-12 repetições'),
+              exercise('Remada unilateral', 'upper', 'costas', 2, '10-12 repetições'),
+              exercise('Elevação lateral', 'upper', 'ombros', 2, '12-15 repetições')
+            ]
+          }
+        ];
+
+  const lowerIndex = { value: 0 };
+  const upperIndex = { value: 0 };
+  const sessions = regions.map((region, index) => {
+    const routines = region === 'lower' ? lowerRoutines : upperRoutines;
+    const pointer = region === 'lower' ? lowerIndex : upperIndex;
+    const routine = routines[pointer.value++];
+    return { sequence: index + 1, ...routine };
+  });
+
+  if (!lowerPriority && !upperPriority) {
+    sessions[0].splitName = `Superior A • ${focusUpperShouldersBack ? 'Ombros e Costas' : 'Foco equilibrado'}`;
+  }
+  return sessions;
+}
+
+export function buildLocalFallbackPlan(profileName, objective, stats, prefs, includeWorkout, availableFoods = '', trainingSetup = '', trainingFocus = '') {
   const weightMatch = (stats || '').match(/(\d{2,3})\s*kg/i);
   const bodyWeight = weightMatch ? parseInt(weightMatch[1], 10) : (profileName === 'Bakkari' ? 78 : 60);
   const isCut = objective.toLowerCase().includes('definição') || objective.toLowerCase().includes('emagrecimento');
@@ -338,65 +556,8 @@ export function buildLocalFallbackPlan(profileName, objective, stats, prefs, inc
         ]
       }
     ],
-    strategyTip: `Meta estimada para ${bodyWeight}kg (${objective}): cerca de ${protein}g de proteína em 4 refeições. ${availableFoods ? `Adapte as opções aos alimentos informados: ${availableFoods}.` : ''} ${trainingSetup ? `Considere a experiência/equipamentos informados: ${trainingSetup}.` : ''} Ajuste porções conforme sua rotina e orientação profissional.`,
-    suggestedWorkouts: includeWorkout ? [
-      {
-        sequence: 1,
-        workoutType: 'leg1',
-        splitName: 'Leg 1 • Quadríceps e panturrilhas',
-        focusGroups: ['quadriceps', 'panturrilhas'],
-        exercises: [
-          { name: 'Agachamento ou leg press', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições', region: 'lower', muscleGroups: ['quadriceps'] },
-          { name: 'Cadeira extensora', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições', region: 'lower', muscleGroups: ['quadriceps'] },
-          { name: 'Panturrilha em pé ou sentada', warmupSets: 0, workingSets: 4, repsRange: '10-15 repetições', region: 'lower', muscleGroups: ['panturrilhas'] }
-        ]
-      },
-      {
-        sequence: 2,
-        workoutType: 'push',
-        splitName: 'Push • Peito, ombros e tríceps',
-        focusGroups: ['peito', 'ombros', 'triceps'],
-        exercises: [
-          { name: 'Supino reto (barra, halteres ou máquina)', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições', region: 'upper', muscleGroups: ['peito'] },
-          { name: 'Desenvolvimento com halteres ou máquina', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições', region: 'upper', muscleGroups: ['ombros'] },
-          { name: 'Tríceps na polia', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições', region: 'upper', muscleGroups: ['triceps'] }
-        ]
-      },
-      {
-        sequence: 3,
-        workoutType: 'pull',
-        splitName: 'Pull • Costas, bíceps e ombro posterior',
-        focusGroups: ['costas', 'biceps', 'ombro_posterior'],
-        exercises: [
-          { name: 'Puxada frontal', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições', region: 'upper', muscleGroups: ['costas'] },
-          { name: 'Remada baixa', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições', region: 'upper', muscleGroups: ['costas'] },
-          { name: 'Face pull ou crucifixo inverso', warmupSets: 0, workingSets: 3, repsRange: '12-15 repetições', region: 'upper', muscleGroups: ['ombro_posterior'] },
-          { name: 'Rosca direta', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições', region: 'upper', muscleGroups: ['biceps'] }
-        ]
-      },
-      {
-        sequence: 4,
-        workoutType: 'leg2',
-        splitName: 'Leg 2 • Posteriores e glúteos',
-        focusGroups: ['posterior', 'gluteos'],
-        exercises: [
-          { name: 'Levantamento romeno com halteres', warmupSets: 1, workingSets: 3, repsRange: '8-12 repetições', region: 'lower', muscleGroups: ['posterior'] },
-          { name: 'Mesa flexora', warmupSets: 0, workingSets: 3, repsRange: '10-15 repetições', region: 'lower', muscleGroups: ['posterior'] },
-          { name: 'Elevação pélvica', warmupSets: 0, workingSets: 3, repsRange: '8-12 repetições', region: 'lower', muscleGroups: ['gluteos'] }
-        ]
-      },
-      {
-        sequence: 5,
-        workoutType: 'upper',
-        splitName: 'Upper Foco • Superiores complementares',
-        focusGroups: ['peito', 'costas', 'ombros'],
-        exercises: [
-          { name: 'Supino inclinado com halteres', warmupSets: 1, workingSets: 2, repsRange: '10-12 repetições', region: 'upper', muscleGroups: ['peito'] },
-          { name: 'Remada unilateral', warmupSets: 0, workingSets: 2, repsRange: '10-12 repetições', region: 'upper', muscleGroups: ['costas'] },
-          { name: 'Elevação lateral', warmupSets: 0, workingSets: 2, repsRange: '12-15 repetições', region: 'upper', muscleGroups: ['ombros'] }
-        ]
-      }
-    ] : []
+    strategyTip: `Meta estimada para ${bodyWeight}kg (${objective}): cerca de ${protein}g de proteína em 4 refeições. ${availableFoods ? `Adapte as opções aos alimentos informados: ${availableFoods}.` : ''} ${trainingSetup ? `Considere a experiência/equipamentos informados: ${trainingSetup}.` : ''} ${trainingFocus ? `Prioridade de treino informada: ${trainingFocus}.` : ''} Ajuste porções conforme sua rotina e orientação profissional.`,
+    suggestedWorkouts: includeWorkout ? buildLocalFallbackWorkouts(trainingFocus) : []
   };
 }
 
