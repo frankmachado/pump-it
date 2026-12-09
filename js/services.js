@@ -1,5 +1,6 @@
 import { STORAGE_KEY, CONFIG_KEY, DEFAULT_CONFIG, DEFAULT_DATA, normalizeWarmupSets } from './data.js';
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js';
+import { getDatabase, onValue, ref } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js';
 import {
   GoogleAuthProvider,
   OAuthProvider,
@@ -12,23 +13,38 @@ import {
   signOut
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 
-function getFirebaseAuth(config) {
+function getFirebaseApp(config) {
   const { firebaseApiKey, firebaseAuthDomain, firebaseProjectId, firebaseAppId } = config;
   if (!firebaseApiKey || !firebaseAuthDomain || !firebaseProjectId || !firebaseAppId) {
     throw new Error('Preencha as configurações do Firebase Authentication.');
   }
-  const app = initializeApp({
+  return initializeApp({
     apiKey: firebaseApiKey,
     authDomain: firebaseAuthDomain,
     projectId: firebaseProjectId,
     appId: firebaseAppId,
-    databaseURL: config.firebaseUrl || undefined
+    databaseURL: getFirebaseDatabaseRoot(config.firebaseUrl) || undefined
   }, `pump-it-${firebaseProjectId}-${firebaseApiKey.slice(0, 8)}`);
-  return getAuth(app);
+}
+
+function getFirebaseAuth(config) {
+  return getAuth(getFirebaseApp(config));
 }
 
 export function watchFirebaseAuth(config, onChange, onError) {
   return onAuthStateChanged(getFirebaseAuth(config), onChange, onError);
+}
+
+export function watchFirebaseAccountData(config, user, onData, onError) {
+  if (!user?.uid) throw new Error('Usuário Firebase ausente.');
+  const databaseUrl = getFirebaseDatabaseRoot(config.firebaseUrl);
+  if (!databaseUrl) throw new Error('URL do Realtime Database ausente.');
+  const database = getDatabase(getFirebaseApp(config), databaseUrl);
+  return onValue(
+    ref(database, `users/${user.uid}/appData`),
+    snapshot => onData(snapshot.val()),
+    onError
+  );
 }
 
 export function authenticateWithEmail(config, email, password, createAccount = false) {

@@ -8,6 +8,7 @@ import {
   loadAccountProfile,
   saveAccountProfile,
   watchFirebaseAuth,
+  watchFirebaseAccountData,
   authenticateWithEmail,
   authenticateWithProvider,
   requestPasswordReset,
@@ -33,6 +34,7 @@ let accountProfileKey = null;
 let authMode = 'signin';
 let authError = '';
 let stopWatchingAuth = null;
+let stopWatchingAccountData = null;
 let pendingProfileAvatarDataUrl = null;
 let profileAvatarError = '';
 let profileAvatarCompressing = false;
@@ -220,6 +222,7 @@ let cloudPushRequired = false;
 let hasUnpushedLocalChanges = false;
 let localDataRevision = 0;
 let cloudSyncIntervalId = null;
+let cloudPushDebounceId = null;
 
 function createAccountProfile(name = 'Meu perfil') {
   const profile = JSON.parse(JSON.stringify(DEFAULT_DATA.profiles.raissa));
@@ -309,6 +312,7 @@ async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu per
   cloudPushRequired = false;
   savePersistedState(appData, appConfig);
   renderApp();
+  startAccountDataListener(user);
   pullFromFirebase(true);
 }
 
@@ -334,6 +338,10 @@ async function handleAuthenticatedUser(user) {
 }
 
 function startFirebaseAuthListener() {
+  if (stopWatchingAccountData) stopWatchingAccountData();
+  stopWatchingAccountData = null;
+  if (cloudPushDebounceId) clearTimeout(cloudPushDebounceId);
+  cloudPushDebounceId = null;
   if (stopWatchingAuth) stopWatchingAuth();
   stopWatchingAuth = null;
   authUser = null;
@@ -353,6 +361,10 @@ function startFirebaseAuthListener() {
       if (user) {
         handleAuthenticatedUser(user);
       } else {
+        if (stopWatchingAccountData) stopWatchingAccountData();
+        stopWatchingAccountData = null;
+        if (cloudPushDebounceId) clearTimeout(cloudPushDebounceId);
+        cloudPushDebounceId = null;
         const wasAuthenticated = Boolean(authUser);
         authUser = null;
         accountProfileKey = null;
@@ -478,9 +490,18 @@ async function saveData(triggerCloud = true) {
   localDataRevision += 1;
   savePersistedState(appData, appConfig);
   if (appConfig.firebaseUrl && authUser && accountProfileKey) hasUnpushedLocalChanges = true;
-  if (triggerCloud && appConfig.firebaseUrl && authUser && accountProfileKey && appConfig.autoSync) {
+  if (!appConfig.firebaseUrl || !authUser || !accountProfileKey) return;
+  if (triggerCloud) {
+    if (cloudPushDebounceId) clearTimeout(cloudPushDebounceId);
     cloudPushRequired = true;
     await pushToFirebase(true);
+  } else {
+    if (cloudPushDebounceId) clearTimeout(cloudPushDebounceId);
+    cloudPushDebounceId = setTimeout(() => {
+      cloudPushDebounceId = null;
+      cloudPushRequired = true;
+      pushToFirebase(true);
+    }, 600);
   }
 }
 
@@ -494,6 +515,36 @@ function setSyncStatus(mode, text) {
     mode === 'error' ? 'bg-rose-500' : 'bg-slate-500'
   );
   label.textContent = text;
+}
+
+function startAccountDataListener(user) {
+  if (stopWatchingAccountData) stopWatchingAccountData();
+  try {
+    stopWatchingAccountData = watchFirebaseAccountData(appConfig, user, cloudData => {
+      if (
+        authUser?.uid !== user.uid ||
+        !accountProfileKey ||
+        !cloudData ||
+        !Array.isArray(cloudData.sharedSplits) ||
+        !cloudData.profiles
+      ) return;
+      if (hasUnpushedLocalChanges || cloudSyncInProgress) return;
+
+      const accountData = getAccountData(cloudData);
+      if (JSON.stringify(accountData) === JSON.stringify(getAccountData(appData))) return;
+      localDataRevision += 1;
+      appData = accountData;
+      savePersistedState(appData, appConfig);
+      renderApp();
+      setSyncStatus('online', 'Nuvem Ativa');
+    }, error => {
+      console.error('Erro ao acompanhar alterações do Firebase:', error);
+      setSyncStatus('error', 'Erro na Nuvem');
+    });
+  } catch (error) {
+    console.error('Erro ao acompanhar alterações do Firebase:', error);
+    setSyncStatus('error', 'Erro na Nuvem');
+  }
 }
 
 async function pushToFirebase(silent = false) {
