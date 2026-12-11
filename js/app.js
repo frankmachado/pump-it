@@ -19,6 +19,7 @@ import {
   deletePublicWorkoutCheckin,
   callGeminiApi,
   parseAiJson,
+  isWorkoutExerciseRedundant,
   buildLocalFallbackPlan,
   buildLocalCoachReply
 } from './services.js';
@@ -64,6 +65,9 @@ let manualActivityPhotoDataUrl = '';
 let manualActivityPhotoSourceDataUrl = '';
 let manualActivityPhotoCompressing = false;
 let manualActivityCheckinSaving = false;
+let pendingTotalPassCheckin = false;
+let totalPassCheckinAttempted = false;
+let totalPassCheckinPostId = null;
 let workoutCheckinPublishing = false;
 let workoutCheckinPhotoCompressing = false;
 let workoutCheckinPhotoSaving = false;
@@ -72,6 +76,7 @@ let workoutCheckinSaveError = '';
 const MAX_CHECKIN_PHOTO_DATA_URL_LENGTH = 115 * 1024;
 const WORKOUT_STORY_WIDTH = 1080;
 const WORKOUT_STORY_HEIGHT = 1920;
+const APP_CACHE_PREFIX = 'pump-it-';
 const WEEKLY_PLAN_DAYS = [
   { day: 1, label: 'Segunda' },
   { day: 2, label: 'Terça' },
@@ -90,10 +95,10 @@ const ACTIVITY_TYPES = [
   { id: 'outro', label: 'Outro' }
 ];
 const WORKOUT_PHOTO_TEMPLATES = [
-  { id: 'none', label: 'Sem moldura' },
-  { id: 'complete', label: 'Completo (título + métricas)' },
-  { id: 'metrics', label: 'Só métricas' },
-  { id: 'minimal', label: 'Minimalista (só título)' }
+  { id: 'complete', label: 'Treino.io Completo (título + métricas)' },
+  { id: 'metrics', label: 'Treino.io Métricas (só card)' },
+  { id: 'minimal', label: 'Treino.io Minimalista (só título)' },
+  { id: 'strava', label: 'Estilo Strava (sem caixa)' }
 ];
 const MUSCLE_FOCUS_OPTIONS = [
   { id: 'peito', label: 'Peito' },
@@ -110,8 +115,8 @@ const MUSCLE_FOCUS_OPTIONS = [
   { id: 'abdomen', label: 'Abdômen' }
 ];
 const WORKOUT_SESSION_COUNT = 5;
-const MIN_EXERCISES_PER_WORKOUT = 5;
-const MAX_EXERCISES_PER_WORKOUT = 7;
+const MIN_EXERCISES_PER_WORKOUT = 4;
+const MAX_EXERCISES_PER_WORKOUT = 6;
 const LOWER_BODY_GROUPS = new Set(['quadriceps', 'posterior', 'gluteos', 'quadril', 'panturrilhas']);
 const UPPER_BODY_GROUPS = new Set(['peito', 'costas', 'ombros', 'ombro_posterior', 'biceps', 'triceps']);
 const CORE_GROUPS = new Set(['abdomen']);
@@ -151,19 +156,26 @@ function isValidAiWorkoutProgram(workouts) {
       !workoutRegion
     ) return false;
 
+    const seenExercises = [];
     const validExercises = workout.exercises.every(exercise => {
       const warmupSets = normalizeWarmupSets(exercise?.warmupSets);
+      const validSets = Number.isInteger(Number(exercise?.workingSets)) &&
+        Number(exercise.workingSets) >= 2 && Number(exercise.workingSets) <= 3;
       if (
         !exercise ||
         typeof exercise.name !== 'string' ||
         !exercise.name.trim() ||
+        seenExercises.some(existing => isWorkoutExerciseRedundant(existing, exercise)) ||
         !Number.isInteger(warmupSets) ||
         warmupSets < 0 ||
         warmupSets > 2 ||
+        !validSets ||
+        Number(exercise.restSeconds) !== 120 ||
         ![workoutRegion, 'core'].includes(exercise.region) ||
         !Array.isArray(exercise.muscleGroups) ||
         exercise.muscleGroups.length === 0
       ) return false;
+      seenExercises.push(exercise);
       return exercise.muscleGroups.every(group =>
         knownGroups.has(group) &&
         (workout.focusGroups.includes(group) || CORE_GROUPS.has(group)) &&
@@ -207,6 +219,74 @@ function formatDurationSeconds(value) {
 
 function formatCheckinDuration(checkin) {
   return formatDurationSeconds(getCheckinDurationSeconds(checkin));
+}
+
+function getLocalClockTime(date = new Date()) {
+  return date.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
+function renderTotalPassBadge(checkin) {
+  return checkin?.tpCheckinTime
+    ? `<span class="inline-flex items-center rounded-md border border-sky-400/40 bg-sky-400/10 px-2 py-1 text-[10px] font-extrabold text-sky-300">TP • ${escapeHtml(checkin.tpCheckinTime)}</span>`
+    : '';
+}
+
+function captureTotalPassCheckinFromUrl() {
+  const url = new URL(window.location.href);
+  if (url.searchParams.get('checkin') !== 'tp') return;
+  pendingTotalPassCheckin = true;
+  url.searchParams.delete('checkin');
+  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+}
+
+async function createTotalPassCheckinIfRequested() {
+  if (
+    !pendingTotalPassCheckin ||
+    totalPassCheckinAttempted ||
+    !authUser ||
+    !accountProfileKey
+  ) return;
+  totalPassCheckinAttempted = true;
+  const createdAt = Date.now();
+  const checkin = {
+    profileKey: accountProfileKey,
+    profileName: getProfile().name,
+    workoutName: 'Check-in TotalPass',
+    activityType: 'musculacao',
+    dateKey: getLocalDateKey(new Date(createdAt)),
+    durationMin: 1,
+    durationSeconds: 60,
+    totalWorkingDone: 0,
+    totalReps: 0,
+    totalVolume: 0,
+    createdAt,
+    tpCheckinTime: getLocalClockTime(new Date(createdAt))
+  };
+  totalPassCheckinPostId ||= makePublicCheckinId();
+  try {
+    await savePublicWorkoutCheckin(
+      appConfig.firebaseUrl,
+      authUser,
+      checkin,
+      totalPassCheckinPostId
+    );
+    const profile = getProfile();
+    if (!Array.isArray(profile.checkins)) profile.checkins = [];
+    profile.checkins.push({
+      ...checkin,
+      id: totalPassCheckinPostId,
+      postId: totalPassCheckinPostId,
+      uid: authUser.uid
+    });
+    updateWorkoutTotals(profile);
+    await saveData(true);
+    pendingTotalPassCheckin = false;
+    showToast(`Check-in TotalPass registrado às ${checkin.tpCheckinTime}. Edite os dados ao final do treino.`, 'success');
+    loadPublicWorkoutCheckins();
+  } catch (error) {
+    console.error('Erro ao registrar check-in TotalPass:', error);
+    showToast(`Não foi possível registrar o check-in TotalPass. Confira a conexão e as regras do Firebase. ${error.message}`, 'error');
+  }
 }
 
 function formatWarmupSetsLabel(value) {
@@ -331,7 +411,8 @@ async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu per
   savePersistedState(appData, appConfig);
   renderApp();
   startAccountDataListener(user);
-  pullFromFirebase(true);
+  await pullFromFirebase(true);
+  await createTotalPassCheckinIfRequested();
 }
 
 async function handleAuthenticatedUser(user) {
@@ -900,6 +981,7 @@ function renderCheckinsView() {
             <div class="min-w-0">
               <p class="text-sm font-extrabold text-white">${escapeHtml(checkin.profileName || 'Treino concluído')}</p>
               <p class="text-[11px] text-slate-400">${escapeHtml(dateLabel)}</p>
+              ${renderTotalPassBadge(checkin)}
             </div>
             <div class="flex shrink-0 items-center gap-2">
               <span class="rounded-full bg-brand/15 px-2.5 py-1 text-[10px] font-bold text-brand">Check-in</span>
@@ -997,6 +1079,7 @@ function renderCheckinsView() {
         <div class="flex items-center justify-between gap-3 border-t border-white/10 py-2 text-xs">
           <div class="min-w-0">
             <p class="font-bold text-white">${escapeHtml(getActivityTypeLabel(checkin.activityType))} • ${escapeHtml(checkin.workoutName || 'Atividade')}</p>
+            ${renderTotalPassBadge(checkin)}
             <p class="text-[11px] text-slate-400">${escapeHtml(formatCheckinDuration(checkin))}${checkin.photoDataUrl ? ' • foto' : ''}</p>
             <p class="text-[10px] text-slate-500">${Number(checkin.totalWorkingDone) || 0} séries • ${Number(checkin.totalVolume) || 0} kg</p>
             ${checkin.observations ? `<p class="mt-1 whitespace-pre-wrap text-[11px] text-slate-400">${escapeHtml(checkin.observations)}</p>` : ''}
@@ -1150,6 +1233,7 @@ function openManualActivityCheckin(checkinId = null) {
   const durationMinutes = Math.floor((durationSeconds % 3600) / 60);
   const durationRemainderSeconds = durationSeconds % 60;
   const selectedActivityType = existingCheckin?.activityType || 'corrida';
+  const totalPassTime = existingCheckin?.tpCheckinTime || '';
   const options = ACTIVITY_TYPES.map(type =>
     `<option value="${type.id}" ${type.id === selectedActivityType ? 'selected' : ''}>${type.label}</option>`
   ).join('');
@@ -1169,6 +1253,13 @@ function openManualActivityCheckin(checkinId = null) {
         <label for="manual-activity-name" class="mb-1 block text-xs font-bold text-slate-300">Nome do treino/atividade</label>
         <input id="manual-activity-name" maxlength="80" value="${escapeAttr(existingCheckin?.workoutName || '')}" placeholder="Ex.: corrida no parque" oninput="queueWorkoutPhotoRender('', 'manual-activity')" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none" />
       </div>
+      <label class="flex items-center justify-between gap-3 rounded-lg border subtle-border bg-surface-950 px-3 py-2.5">
+        <span>
+          <span class="block text-xs font-bold text-white">Check-in TotalPass (TP)</span>
+          <span class="block text-[10px] text-slate-400">${totalPassTime ? `Horário preservado: ${escapeHtml(totalPassTime)}` : 'Registrar o selo com o horário atual'}</span>
+        </span>
+        <input id="manual-activity-totalpass" type="checkbox" ${totalPassTime ? 'checked' : ''} class="h-4 w-4 accent-sky-400" />
+      </label>
       <div>
         <p class="mb-1 block text-xs font-bold text-slate-300">Duração</p>
         <div class="grid grid-cols-3 gap-2">
@@ -1322,8 +1413,12 @@ async function saveManualActivityCheckin(event) {
     totalVolume: Number(document.getElementById('manual-activity-volume').value),
     observations: document.getElementById('manual-activity-observations').value.trim(),
     createdAt: existingCheckin?.createdAt || Date.now(),
+    ...(document.getElementById('manual-activity-totalpass').checked
+      ? { tpCheckinTime: existingCheckin?.tpCheckinTime || getLocalClockTime() }
+      : {}),
     ...(manualActivityPhotoDataUrl ? { photoDataUrl: manualActivityPhotoDataUrl } : {})
   };
+  if (!document.getElementById('manual-activity-totalpass').checked) delete checkin.tpCheckinTime;
   delete checkin.id;
   delete checkin.postId;
   delete checkin.localHistoryId;
@@ -2094,7 +2189,7 @@ function drawFittedWorkoutText(context, text, x, y, maxWidth, fontSize = 32, col
   context.textBaseline = 'alphabetic';
   context.fillStyle = color;
   do {
-    context.font = `900 ${size}px Lato, Arial, sans-serif`;
+    context.font = `900 ${size}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
     if (context.measureText(text).width <= maxWidth || size <= 18) break;
     size -= 2;
   } while (size > 18);
@@ -2107,7 +2202,7 @@ function drawCenteredWorkoutText(context, text, centerX, y, maxWidth, fontSize =
   context.textBaseline = 'alphabetic';
   context.fillStyle = '#ffffff';
   do {
-    context.font = `900 ${size}px Lato, Arial, sans-serif`;
+    context.font = `900 ${size}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
     if (context.measureText(text).width <= maxWidth || size <= 24) break;
     size -= 2;
   } while (size > 24);
@@ -2178,7 +2273,7 @@ function validateWorkoutStoryValues(values) {
   }
 }
 
-function drawRoundedWorkoutPanel(context, x, y, width, height, radius = 24) {
+function drawRoundedWorkoutPanel(context, x, y, width, height, radius = 12) {
   context.beginPath();
   if (typeof context.roundRect === 'function') {
     context.roundRect(x, y, width, height, radius);
@@ -2190,12 +2285,15 @@ function drawRoundedWorkoutPanel(context, x, y, width, height, radius = 24) {
     context.arcTo(x, y, x + width, y, radius);
     context.closePath();
   }
-  context.fillStyle = 'rgba(15, 18, 22, 0.75)';
+  context.fillStyle = 'rgba(12, 15, 20, 0.78)';
   context.fill();
 }
 
 function drawWorkoutStoryMetrics(context, values, y) {
-  drawRoundedWorkoutPanel(context, 48, y, 984, 250, 24);
+  const panelX = 76;
+  const panelWidth = 928;
+  const panelHeight = 400;
+  drawRoundedWorkoutPanel(context, panelX, y, panelWidth, panelHeight, 12);
   const metrics = [
     ['VOLUME', `${formatWorkoutCardNumber(values.totalVolume)}kg`],
     ['DURAÇÃO', formatWorkoutStoryDuration(values.durationSeconds)],
@@ -2204,24 +2302,60 @@ function drawWorkoutStoryMetrics(context, values, y) {
   ];
   context.textBaseline = 'alphabetic';
   metrics.forEach(([label, value], index) => {
-    const centerX = 171 + index * 246;
+    const centerX = panelX + (index + 0.5) * panelWidth / metrics.length;
+    const columnWidth = panelWidth / metrics.length - 24;
     context.textAlign = 'center';
     context.fillStyle = '#d1d5db';
-    context.font = '700 23px Lato, Arial, sans-serif';
-    context.fillText(label, centerX, y + 94, 225);
+    context.font = '500 24px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+    context.fillText(label, centerX, y + 126, columnWidth);
     context.fillStyle = '#ffffff';
-    context.font = '900 43px Lato, Arial, sans-serif';
-    context.fillText(value, centerX, y + 164, 225);
+    context.shadowColor = 'rgba(0,0,0,0.65)';
+    context.shadowBlur = 12;
+    context.font = '900 58px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+    context.fillText(value, centerX, y + 220, columnWidth);
+    context.shadowColor = 'transparent';
+    context.shadowBlur = 0;
   });
   context.textAlign = 'left';
+  drawPumpItSignature(context, panelX + panelWidth - 32, y + panelHeight - 34, 'right', 32);
 }
 
-function drawPumpItSignature(context, x, y, align = 'right') {
-  context.textAlign = align;
-  context.textBaseline = 'alphabetic';
+function drawPumpItSignature(context, x, y, align = 'right', fontSize = 34, uppercase = false) {
+  const iconSize = fontSize + 4;
+  const label = uppercase ? 'PUMP IT' : 'Pump It';
+  context.font = `900 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  const labelWidth = context.measureText(label).width;
+  const logoWidth = iconSize + 10 + labelWidth;
+  const startX = align === 'right' ? x - logoWidth : align === 'center' ? x - logoWidth / 2 : x;
+  const iconCenterY = y - fontSize * 0.56;
+
+  context.beginPath();
+  context.moveTo(startX + iconSize * 0.64, iconCenterY - iconSize * 0.52);
+  context.lineTo(startX + iconSize * 0.28, iconCenterY + iconSize * 0.02);
+  context.lineTo(startX + iconSize * 0.5, iconCenterY + iconSize * 0.02);
+  context.lineTo(startX + iconSize * 0.36, iconCenterY + iconSize * 0.52);
+  context.lineTo(startX + iconSize * 0.76, iconCenterY - iconSize * 0.08);
+  context.lineTo(startX + iconSize * 0.54, iconCenterY - iconSize * 0.08);
+  context.closePath();
   context.fillStyle = '#00d48a';
-  context.font = '900 34px Lato, Arial, sans-serif';
-  context.fillText('Pump It', x, y);
+  context.fill();
+
+  context.textBaseline = 'alphabetic';
+  context.textAlign = 'left';
+  context.font = `900 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  if (uppercase) {
+    context.fillStyle = '#ffffff';
+    context.fillText('PUMP ', startX + iconSize + 10, y);
+    const pumpWidth = context.measureText('PUMP ').width;
+    context.fillStyle = '#00d48a';
+    context.fillText('IT', startX + iconSize + 10 + pumpWidth, y);
+  } else {
+    context.fillStyle = '#ffffff';
+    context.fillText('Pump ', startX + iconSize + 10, y);
+    const pumpWidth = context.measureText('Pump ').width;
+    context.fillStyle = '#00d48a';
+    context.fillText('It', startX + iconSize + 10 + pumpWidth, y);
+  }
   context.textAlign = 'left';
 }
 
@@ -2237,8 +2371,14 @@ async function buildWorkoutPhotoCard(sourceDataUrl, target, templateId, width, q
   canvas.height = height;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Este navegador não permite criar o card.');
-  const scale = width / WORKOUT_STORY_WIDTH;
-  context.setTransform(scale, 0, 0, scale, 0, 0);
+  context.setTransform(
+    canvas.width / WORKOUT_STORY_WIDTH,
+    0,
+    0,
+    canvas.height / WORKOUT_STORY_HEIGHT,
+    0,
+    0
+  );
 
   const coverScale = Math.max(
     WORKOUT_STORY_WIDTH / image.naturalWidth,
@@ -2260,36 +2400,73 @@ async function buildWorkoutPhotoCard(sourceDataUrl, target, templateId, width, q
     WORKOUT_STORY_HEIGHT
   );
 
-  context.textBaseline = 'alphabetic';
   if (templateId === 'complete') {
     context.shadowColor = 'rgba(0, 0, 0, 0.55)';
     context.shadowBlur = 12;
-    context.shadowOffsetY = 4;
-    context.textAlign = 'left';
+    context.shadowOffsetY = 3;
+    context.textAlign = 'center';
     context.fillStyle = '#ffffff';
-    context.font = 'italic 38px Lato, Arial, sans-serif';
-    context.fillText('Treino do dia', 72, 1320);
-    drawFittedWorkoutText(context, values.workoutName, 72, 1410, 940, 78);
+    context.textBaseline = 'alphabetic';
+    context.font = 'italic 400 28px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+    context.fillText('Treino do dia', WORKOUT_STORY_WIDTH / 2, 1240);
+    context.shadowColor = 'rgba(0,0,0,0.65)';
+    context.shadowBlur = 16;
+    drawCenteredWorkoutText(context, values.workoutName, WORKOUT_STORY_WIDTH / 2, 1330, 960, 64);
     context.shadowColor = 'transparent';
     context.shadowBlur = 0;
     context.shadowOffsetY = 0;
-    drawWorkoutStoryMetrics(context, values, 1480);
-    drawPumpItSignature(context, 1018, 1840);
+    drawWorkoutStoryMetrics(context, values, 1390);
   } else if (templateId === 'metrics') {
-    drawWorkoutStoryMetrics(context, values, 1540);
-    drawPumpItSignature(context, 1018, 1870);
+    drawWorkoutStoryMetrics(context, values, 1450);
   } else if (templateId === 'minimal') {
-    drawRoundedWorkoutPanel(context, 150, 1350, 780, 330, 24);
+    drawRoundedWorkoutPanel(context, 90, 1390, 900, 410, 12);
     context.textAlign = 'center';
     context.fillStyle = '#ffffff';
-    context.font = 'italic 38px Lato, Arial, sans-serif';
-    context.fillText('Treino do dia', 540, 1455);
+    context.textBaseline = 'alphabetic';
+    context.font = 'italic 400 30px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+    context.fillText('Treino do dia', WORKOUT_STORY_WIDTH / 2, 1505);
     context.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    context.shadowBlur = 12;
-    drawCenteredWorkoutText(context, values.workoutName, 540, 1560, 720, 72);
+    context.shadowBlur = 16;
+    drawCenteredWorkoutText(context, values.workoutName, WORKOUT_STORY_WIDTH / 2, 1630, 820, 72);
     context.shadowColor = 'transparent';
     context.shadowBlur = 0;
-    drawPumpItSignature(context, 540, 1760, 'center');
+    drawPumpItSignature(context, WORKOUT_STORY_WIDTH / 2, 1740, 'center', 36);
+  } else if (templateId === 'strava') {
+    const gradient = context.createLinearGradient(0, 1248, 0, WORKOUT_STORY_HEIGHT);
+    gradient.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    gradient.addColorStop(1, 'rgba(0, 0, 0, 0.78)');
+    context.fillStyle = gradient;
+    context.fillRect(0, 1248, WORKOUT_STORY_WIDTH, WORKOUT_STORY_HEIGHT - 1248);
+
+    drawPumpItSignature(context, 76, 1370, 'left', 40, true);
+    context.shadowColor = 'rgba(0,0,0,0.65)';
+    context.shadowBlur = 12;
+    drawFittedWorkoutText(context, values.workoutName, 76, 1490, 928, 66);
+    context.shadowColor = 'transparent';
+    context.shadowBlur = 0;
+
+    const metrics = [
+      ['DURAÇÃO', formatWorkoutStoryDuration(values.durationSeconds)],
+      ['VOLUME', `${formatWorkoutCardNumber(values.totalVolume)}kg`],
+      ['SÉRIES', `${formatWorkoutCardNumber(values.totalWorkingDone)}x`]
+    ];
+    const columnWidth = 928 / metrics.length;
+    metrics.forEach(([label, value], index) => {
+      const centerX = 76 + columnWidth * (index + 0.5);
+      context.textAlign = 'center';
+      context.textBaseline = 'alphabetic';
+      context.fillStyle = '#cbd5e1';
+      context.font = '500 24px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+      context.fillText(label, centerX, 1658, columnWidth - 20);
+      context.fillStyle = '#ffffff';
+      context.shadowColor = 'rgba(0,0,0,0.65)';
+      context.shadowBlur = 12;
+      context.font = '900 58px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
+      context.fillText(value, centerX, 1758, columnWidth - 20);
+      context.shadowColor = 'transparent';
+      context.shadowBlur = 0;
+    });
+    context.textAlign = 'left';
   }
 
   return canvas.toDataURL('image/jpeg', quality);
@@ -3143,6 +3320,11 @@ function openExerciseFormModal(splitId, exId = null) {
         <input type="text" id="ex-form-notes" value="${ex ? escapeAttr(ex.notes || '') : ''}" placeholder="Ex: Segurar 2s no pico de contração" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
       </div>
 
+      <div>
+        <label class="block text-xs font-bold text-slate-300 mb-1">Observações de aquecimento (opcional)</label>
+        <input type="text" id="ex-form-warmup-notes" value="${ex ? escapeAttr(ex.warmupNotes || '') : ''}" placeholder="Ex: séries progressivas leves" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+      </div>
+
       <button type="submit" class="w-full py-3.5 rounded-full bg-brand text-slate-950 font-extrabold text-xs">
         Salvar Exercício
       </button>
@@ -3167,7 +3349,8 @@ function saveExerciseForm(event, splitId, exId) {
     rest: Math.max(15, parseInt(document.getElementById('ex-form-rest').value, 10) || appConfig.defaultRestSeconds || 120),
     repsRange: document.getElementById('ex-form-reps').value.trim() || '6-10 repetições',
     videoUrl: document.getElementById('ex-form-video').value.trim(),
-    notes: document.getElementById('ex-form-notes').value.trim()
+    notes: document.getElementById('ex-form-notes').value.trim(),
+    warmupNotes: document.getElementById('ex-form-warmup-notes').value.trim()
   };
   if (!payload.name) {
     showToast('Informe o nome do exercício.', 'error');
@@ -3366,6 +3549,196 @@ function renderWeeklyScheduleCard(profile, visibleSplits) {
   `;
 }
 
+function openWorkoutJsonImportModal() {
+  openModal(`
+    <div class="mb-4">
+      <h3 class="font-display text-lg font-black text-white">Importar ficha JSON</h3>
+      <p class="mt-1 text-xs text-slate-400">Cole um array de treinos ou um objeto com workouts/suggestedWorkouts. Aquecimentos 0, 1 e 2 são preservados; descanso padrão: 120s.</p>
+    </div>
+    <label for="workout-json-file" class="block cursor-pointer rounded-md border subtle-border bg-surface-850 px-4 py-3 text-center text-xs font-bold text-brand">Selecionar arquivo .json</label>
+    <input id="workout-json-file" type="file" accept=".json,application/json" onchange="handleWorkoutJsonFile(event)" class="hidden" />
+    <label for="workout-json-input" class="mb-1 mt-3 block text-xs font-bold text-slate-300">Conteúdo JSON</label>
+    <textarea id="workout-json-input" rows="12" spellcheck="false" placeholder='{"workouts":[{"name":"Superior A","exercises":[{"name":"Supino reto","warmupSets":0,"workingSets":3,"repsRange":"8-12","warmupNotes":"Sem aquecimento","notes":"Controle a descida"}]}]}' class="w-full rounded-md border border-white/15 bg-surface-950 px-3 py-2 font-mono text-xs text-white outline-none"></textarea>
+    <p id="workout-json-error" role="alert" class="mt-2 hidden text-xs text-rose-300"></p>
+    <div class="mt-3 space-y-2">
+      <button type="button" onclick="importWorkoutJson()" class="w-full rounded-md bg-brand py-3 text-xs font-extrabold text-slate-950">Importar e salvar no perfil</button>
+      <button type="button" onclick="closeModal()" class="w-full rounded-md bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
+    </div>
+  `);
+}
+
+async function handleWorkoutJsonFile(event) {
+  const file = event.currentTarget.files?.[0];
+  if (!file) return;
+  const textarea = document.getElementById('workout-json-input');
+  const error = document.getElementById('workout-json-error');
+  try {
+    if (textarea) textarea.value = await file.text();
+    if (error) error.classList.add('hidden');
+  } catch (readError) {
+    if (error) {
+      error.textContent = `Não foi possível ler o arquivo: ${readError.message}`;
+      error.classList.remove('hidden');
+    }
+  }
+}
+
+function isWorkoutJsonEntry(value) {
+  return value && typeof value === 'object' && Array.isArray(value.exercises);
+}
+
+function importWorkoutListFromJson(parsed) {
+  const rootArrayIsWeek = Array.isArray(parsed) && parsed.length === 7 && parsed.some(day =>
+    day === null || day === 'free' || day === 'rest' ||
+    day?.day !== undefined || day?.workout !== undefined || day?.workoutIndex !== undefined ||
+    day?.splitId === 'free' || day?.rest === true || day?.free === true
+  );
+  const week = rootArrayIsWeek
+    ? parsed
+    : Array.isArray(parsed?.week)
+      ? parsed.week
+      : Array.isArray(parsed?.weeklySchedule)
+        ? parsed.weeklySchedule
+        : Array.isArray(parsed?.schedule)
+          ? parsed.schedule
+        : null;
+  let rawWorkouts = Array.isArray(parsed)
+    ? parsed
+    : parsed?.suggestedWorkouts || parsed?.workouts || parsed?.splits || [];
+
+  if (week && (!rawWorkouts.length || week.some(day => isWorkoutJsonEntry(day?.workout)))) {
+    rawWorkouts = week
+      .map(day => isWorkoutJsonEntry(day?.workout) ? day.workout : day)
+      .filter(isWorkoutJsonEntry);
+  } else {
+    rawWorkouts = rawWorkouts.filter(isWorkoutJsonEntry);
+  }
+  if (!rawWorkouts.length) throw new Error('Não encontrei treinos com uma lista exercises.');
+
+  const createdAt = Date.now();
+  const importedSplits = rawWorkouts.map((workout, splitIndex) => {
+    const rawExercises = workout.exercises.map((exercise, exerciseIndex) => {
+      const warmupSets = normalizeWarmupSets(exercise?.warmupSets);
+      if (!Number.isInteger(warmupSets) || warmupSets < 0 || warmupSets > 2) {
+        throw new Error(`O aquecimento de "${exercise?.name || 'exercício'}" precisa ser 0, 1 ou 2.`);
+      }
+      const workingSets = Number(exercise.workingSets);
+      return {
+        id: `ex_import_${createdAt}_${splitIndex}_${exerciseIndex}`,
+        name: String(exercise.name || '').trim(),
+        warmupSets,
+        workingSets: Number.isInteger(workingSets) && workingSets >= 2 && workingSets <= 3 ? workingSets : 3,
+        repsRange: String(exercise.repsRange || '8-12 repetições'),
+        region: String(exercise.region || ''),
+        muscleGroups: Array.isArray(exercise.muscleGroups) ? [...exercise.muscleGroups] : [],
+        rest: Number.isFinite(Number(exercise.restSeconds ?? exercise.rest)) &&
+          Number(exercise.restSeconds ?? exercise.rest) > 0
+          ? Number(exercise.restSeconds ?? exercise.rest)
+          : 120,
+        videoUrl: String(exercise.videoUrl || ''),
+        notes: String(exercise.notes || ''),
+        warmupNotes: String(exercise.warmupNotes || '')
+      };
+    });
+    if (rawExercises.some(exercise => !exercise.name)) {
+      throw new Error(`Todos os exercícios de "${workout.splitName || workout.name || `Treino ${splitIndex + 1}`}" precisam ter nome.`);
+    }
+    const focusGroups = [...new Set([
+      ...(workout.focusGroups || []),
+      ...workout.exercises.flatMap(exercise => exercise.muscleGroups || [])
+    ].filter(group => MUSCLE_FOCUS_OPTIONS.some(option => option.id === group)))];
+    return {
+      id: `split_import_${createdAt}_${splitIndex}`,
+      name: String(workout.splitName || workout.name || workout.title || `Treino ${splitIndex + 1}`).trim().slice(0, 80),
+      owner: appConfig.activeProfile,
+      weeklySequence: Number(workout.sequence) || splitIndex + 1,
+      focusGroups,
+      exercises: rawExercises
+    };
+  });
+
+  let importedSchedule = null;
+  if (week) {
+    const activeCount = week.filter(day =>
+      isWorkoutJsonEntry(day) || isWorkoutJsonEntry(day?.workout) ||
+      (day && day.rest !== true && day.free !== true && day.splitId && day.splitId !== 'free') ||
+      (day && day.workoutIndex !== undefined)
+    ).length;
+    const restCount = week.filter(day =>
+      day === null || day === 'free' || day === 'rest' ||
+      day?.rest === true || day?.free === true || day?.splitId === 'free' ||
+      day?.type === 'rest' || day?.status === 'free'
+    ).length;
+    if (week.length !== 7 || activeCount !== 5 || restCount !== 2) {
+      throw new Error('A semana completa precisa ter exatamente 5 dias ativos e 2 dias livres.');
+    }
+    let nextWorkout = 0;
+    importedSchedule = week.map((day, index) => {
+      if (
+        day === null || day === 'free' || day === 'rest' ||
+        day?.rest === true || day?.free === true || day?.splitId === 'free' ||
+        day?.type === 'rest' || day?.status === 'free'
+      ) {
+        return { day: Number(day?.day) || WEEKLY_PLAN_DAYS[index].day, splitId: 'free' };
+      }
+      const directWorkout = isWorkoutJsonEntry(day?.workout) ? day.workout : isWorkoutJsonEntry(day) ? day : null;
+      const referencedIndex = Number(day?.workoutIndex ?? day?.splitIndex);
+      const workoutReference = day?.workoutId ?? day?.splitId;
+      const referenceIndex = workoutReference
+        ? rawWorkouts.findIndex(workout =>
+          [workout.id, workout.splitId, workout.name, workout.splitName, workout.title]
+            .some(reference => reference !== undefined && String(reference) === String(workoutReference))
+        )
+        : -1;
+      const importedIndex = directWorkout
+        ? rawWorkouts.indexOf(directWorkout)
+        : referenceIndex >= 0
+          ? referenceIndex
+        : Number.isInteger(referencedIndex) && referencedIndex >= 0
+          ? referencedIndex
+          : nextWorkout;
+      nextWorkout += 1;
+      if (!importedSplits[importedIndex]) throw new Error('A semana referencia uma ficha inexistente.');
+      return { day: Number(day?.day) || WEEKLY_PLAN_DAYS[index].day, splitId: importedSplits[importedIndex].id };
+    });
+  } else if (importedSplits.length === 5) {
+    importedSchedule = WEEKLY_PLAN_DAYS.map(({ day }, index) => ({
+      day,
+      splitId: index < 5 ? importedSplits[index].id : 'free'
+    }));
+  }
+  return { importedSplits, importedSchedule };
+}
+
+async function importWorkoutJson() {
+  const error = document.getElementById('workout-json-error');
+  try {
+    const raw = document.getElementById('workout-json-input')?.value || '';
+    const parsed = parseAiJson(raw);
+    const { importedSplits, importedSchedule } = importWorkoutListFromJson(parsed);
+    appData.sharedSplits.push(...importedSplits);
+    if (importedSchedule) getProfile().weeklySchedule = importedSchedule;
+    appConfig.selectedSplitId = importedSplits[0].id;
+    appConfig.activeExerciseIndex = 0;
+    await saveData(true);
+    closeModal();
+    renderApp();
+    if (hasUnpushedLocalChanges) {
+      showToast('Fichas importadas neste dispositivo, mas a sincronização com Firebase está pendente. Use Sincronizar Agora quando a conexão estiver disponível.', 'error');
+    } else {
+      showToast(`${importedSplits.length} ficha(s) importada(s) para ${getProfile().name}.`, 'success');
+    }
+  } catch (importError) {
+    console.error('Erro ao importar fichas JSON:', importError);
+    if (error) {
+      error.textContent = importError instanceof SyntaxError
+        ? `JSON inválido: ${importError.message}`
+        : importError.message || 'Não foi possível importar as fichas.';
+      error.classList.remove('hidden');
+    }
+  }
+}
+
 function renderFichasView() {
   const profile = getProfile();
   const visibleSplits = getVisibleSplits();
@@ -3382,6 +3755,9 @@ function renderFichasView() {
         + Nova Ficha
       </button>
     </div>
+    <button onclick="openWorkoutJsonImportModal()" class="mb-4 w-full rounded-md border subtle-border bg-surface-850 px-4 py-2.5 text-xs font-extrabold text-brand">
+      Importar JSON
+    </button>
 
     ${accountProfileKey === 'bakkari' && authUser ? `
       <button onclick="confirmClearBakkariWorkoutSheets()" class="mb-4 rounded-full border border-rose-400/30 bg-rose-500/10 px-4 py-2 text-xs font-bold text-rose-300">
@@ -3433,6 +3809,7 @@ function renderFichasView() {
                       <p class="text-[11px] text-slate-400">
                         ${escapeHtml(formatWarmupSetsLabel(ex.warmupSets))} • Válidas: ${ex.workingSets} • ${escapeHtml(ex.repsRange)} • ${ex.rest}s
                       </p>
+                      ${ex.warmupNotes ? `<p class="mt-1 text-[10px] text-slate-500">Aquecimento: ${escapeHtml(ex.warmupNotes)}</p>` : ''}
                     </div>
                     <div class="flex items-center gap-1 shrink-0">
                       <button onclick="openExerciseFormModal('${split.id}', '${ex.id}')" class="px-2.5 py-1.5 rounded-xl bg-surface-850 text-slate-200 text-[11px] font-bold">Editar</button>
@@ -3546,13 +3923,56 @@ function deleteLoggedMeal(mealId) {
   renderApp();
 }
 
+function getNutritionTargets({ objective, sex, age, weightKg, heightCm, activityFactor }) {
+  const sexConstant = sex === 'male' ? 5 : sex === 'female' ? -161 : -78;
+  const heightM = heightCm / 100;
+  const tmb = 10 * weightKg + 6.25 * heightCm - 5 * age + sexConstant;
+  const get = tmb * activityFactor;
+  const bmi = weightKg / (heightM ** 2);
+  const wantsCut = /definição|emagrecimento/i.test(objective);
+  const healthyWeight = bmi >= 18.5 && bmi < 25;
+  const calories = Math.round(get + (/hipertrofia/i.test(objective) ? 300 : wantsCut && bmi >= 25 ? -375 : 0));
+  const protein = Math.round(weightKg * (/hipertrofia/i.test(objective) ? 1.8 : 2));
+  const fat = Math.round(weightKg * 0.8);
+  const carbs = Math.max(0, Math.round((calories - protein * 4 - fat * 9) / 4));
+  return {
+    calories,
+    protein,
+    carbs,
+    fat,
+    tmb: Math.round(tmb),
+    get: Math.round(get),
+    bmi: Math.round(bmi * 10) / 10,
+    minimumTargetBmi: age >= 65 ? 22 : 20.5,
+    shouldRecompose: wantsCut && healthyWeight,
+    shouldAvoidCut: wantsCut && bmi < 25
+  };
+}
+
 async function generateAiPlanFromGoal(event) {
   event.preventDefault();
   const profile = getProfile();
   const nut = profile.nutrition;
 
   const objective = document.getElementById('ai-goal-objective').value.trim();
-  const stats = document.getElementById('ai-goal-stats').value.trim();
+  const age = Number(document.getElementById('ai-goal-age').value);
+  const sex = document.getElementById('ai-goal-sex').value;
+  const weightKg = Number(document.getElementById('ai-goal-weight').value);
+  const heightCm = Number(document.getElementById('ai-goal-height').value);
+  const activityFactor = Number(document.getElementById('ai-goal-activity').value);
+  if (
+    !Number.isInteger(age) || age < 18 || age > 100 ||
+    !sex ||
+    !Number.isFinite(weightKg) || weightKg < 30 || weightKg > 300 ||
+    !Number.isFinite(heightCm) || heightCm < 120 || heightCm > 230 ||
+    !Number.isFinite(activityFactor)
+  ) {
+    showToast('Informe idade (18+), sexo/perfil, peso, altura e nível de atividade válidos.', 'error');
+    return;
+  }
+  const nutritionTargets = getNutritionTargets({ objective, sex, age, weightKg, heightCm, activityFactor });
+  const sexLabel = sex === 'female' ? 'feminino' : sex === 'male' ? 'masculino' : 'outro/perfil médio';
+  const stats = `Idade: ${age} anos, Sexo: ${sexLabel}, Peso: ${weightKg} kg, Altura: ${(heightCm / 100).toFixed(2)} m, atividade: ${activityFactor}`;
   const prefs = document.getElementById('ai-goal-prefs').value.trim();
   const availableFoods = document.getElementById('ai-goal-pantry').value.trim();
   const trainingSetup = document.getElementById('ai-goal-training-setup').value.trim();
@@ -3565,27 +3985,32 @@ async function generateAiPlanFromGoal(event) {
   try {
     const prompt = `Crie um plano de alimentação e treino personalizado para ${profile.name}.
 Objetivo selecionado: ${objective}. Dados e nível de atividade: ${stats || 'Não informado'}.
+Estimativa obrigatória: TMB Mifflin-St Jeor ${nutritionTargets.tmb} kcal; GET ${nutritionTargets.get} kcal. Prescreva ${nutritionTargets.calories} kcal, ${nutritionTargets.protein}g de proteína, ${nutritionTargets.fat}g de gordura e aproximadamente ${nutritionTargets.carbs}g de carboidratos.
+Trava de peso: IMC atual ${nutritionTargets.bmi}. Nunca recomende peso-alvo abaixo de IMC ${nutritionTargets.minimumTargetBmi} para esta idade. Se o IMC já estiver entre 18,5 e 24,9, não recomende perda de peso: use manutenção e recomposição corporal, priorizando massa magra. Se estiver abaixo de 18,5, nunca use déficit e recomende avaliação profissional. Para hipertrofia use GET +250 a +350 kcal, proteína 1,6–2,0g/kg e gordura 0,7–0,9g/kg. Recomposição: GET ±100 kcal e proteína 1,8–2,2g/kg. Definição somente quando há excesso de peso: déficit moderado de 300–450 kcal, sem cruzar a faixa saudável.
 Preferências, restrições ou alimentos que gosta: ${prefs || 'Não informado'}.
 Alimentos disponíveis em casa: ${availableFoods || 'não informados'}.
 Experiência e equipamentos de treino disponíveis: ${trainingSetup || 'não informados'}.
 Prioridade ou área muscular desejada: ${trainingFocus || 'não especificada; distribua os focos de forma equilibrada com base no objetivo e perfil'}.
-As refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes.
+As Refeições devem ter 2 ou mais alternativas práticas, priorizando os alimentos disponíveis e substituições de custo/acesso comum, com porções e macros aproximadamente equivalentes. A soma das refeições deve ficar próxima das metas diárias (margem de 5%), com porções realistas e sem volume exagerado de comida.
 ${includeWorkout
-    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5, cada uma com 5 a 7 exercícios. Defina warmupSets por exercício como inteiro 0, 1 ou 2, conforme a ordem dos exercícios, o grupamento já aquecido e a demanda articular. Use 2 séries no primeiro multiarticular pesado da sessão e no primeiro exercício de um grupamento ainda não trabalhado; use 1 em exercício intermediário de ângulo diferente ou máquina pesada quando o músculo já estiver aquecido; use 0 em isoladores e nos exercícios subsequentes do mesmo grupamento já aquecido/fadigado. Não atribua 1 ou 2 automaticamente a todos os exercícios. Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
+    ? `Gere exatamente 5 sessões ativas com sequência 1 a 5, cada uma com 4 a 6 exercícios. Use 2 ou 3 séries válidas por exercício e restSeconds 120. Nunca repita o mesmo músculo no mesmo ângulo/padrão motor na mesma sessão (por exemplo, não inclua duas variações de supino reto ou duas puxadas frontais); exija variação biomecânica real. Defina warmupSets por exercício como inteiro 0, 1 ou 2, conforme a ordem dos exercícios, o grupamento já aquecido e a demanda articular. Use 2 séries de aquecimento no primeiro multiarticular pesado e 0 em isoladores ou músculos já aquecidos. Distribua livremente quantas sessões serão de membros inferiores e superiores, de acordo com a prioridade muscular informada, o objetivo e o perfil; não use uma divisão padrão. Nomeie cada sessão pelo foco muscular específico. Intercale regiões ou ênfases diferentes para que nenhum grupo muscular seja treinado em sessões consecutivas sem recuperação adequada. A agenda do app terá exatamente 2 dias livres configuráveis fora de suggestedWorkouts. Considere experiência e equipamentos disponíveis para ajustar volume, intensidade e exercícios.
 REGRA ANATÔMICA OBRIGATÓRIA: nunca misture exercícios ou grupos de membros inferiores (quadríceps, posteriores, glúteos, quadril, panturrilhas) com membros superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão. Cada exercício deve informar region e muscleGroups corretos; use region "core" apenas para abdômen. Não classifique um exercício incorretamente para contornar a regra. Use apenas estes IDs de grupos musculares: ${MUSCLE_FOCUS_OPTIONS.map(group => group.id).join(', ')}.`
     : 'Retorne suggestedWorkouts como array vazio e não gere sessões de treino.'}
 Não invente dados pessoais que não foram fornecidos.`;
     const workoutSystemInstruction = `Para gerar treinos, obedeça somente a estas regras universais:
-1. Gere exatamente 5 sessões ativas, com 5 a 7 exercícios em cada ficha; a agenda terá 2 dias livres/descanso configuráveis.
+1. Gere exatamente 5 sessões ativas, com 4 a 6 exercícios e 2 a 3 séries válidas por exercício; a agenda terá 2 dias livres/descanso configuráveis.
 2. Nunca misture exercícios de membros inferiores (pernas, glúteos, quadril, panturrilhas) e superiores (peito, costas, ombros, bíceps, tríceps) na mesma sessão.
 3. Use a prioridade muscular descrita pelo usuário, objetivo, dados e perfil ${profile.name} para decidir dinamicamente quantos dias serão inferiores ou superiores. Nomeie e subdivida cada sessão pelo foco muscular específico; não aplique uma divisão padrão.
 4. Ordene as sessões para alternar regiões ou ênfases e assegurar recuperação: nenhum grupo muscular pode ser treinado em sessões consecutivas.
-5. Defina warmupSets como inteiro 0, 1 ou 2 conforme a ordem dos exercícios e o aquecimento muscular/articular da sessão:
+5. Não repita na mesma sessão um músculo pelo mesmo ângulo ou padrão motor. Supinos retos, puxadas frontais e variações semelhantes contam como redundância; exija variação biomecânica real.
+6. Defina warmupSets como inteiro 0, 1 ou 2 conforme a ordem dos exercícios e o aquecimento muscular/articular da sessão:
    - Use 2 no primeiro exercício multiarticular pesado da sessão e no primeiro exercício de um grupamento ainda não trabalhado no dia (ex.: agachamento livre, leg press, supino reto, puxada alta, stiff/terra).
    - Use 1 em movimentos intermediários de ângulo diferente ou máquinas pesadas que exijam adaptação específica quando o músculo já recebeu fluxo sanguíneo.
    - Use 0 em isoladores e exercícios subsequentes do mesmo grupamento já aquecido/fadigado (ex.: extensora após agachamento/leg press, rosca após remadas/puxadas, tríceps corda após supinos/desenvolvimentos, elevação lateral após desenvolvimento).
    - Avalie a ordem e os músculos sinergistas de cada movimento; não repita aquecimentos por padrão em todos os exercícios.
-Cada exercício também deve incluir region (upper, lower ou core) e muscleGroups coerentes; region core é somente para abdômen. Preserve exatamente a estrutura da dieta (dailyTargets, mealsPlan, strategyTip e alternatives) e retorne somente os campos definidos no schema JSON.`;
+7. Use 2 ou 3 workingSets e restSeconds 120. Cada exercício também deve incluir region (upper, lower ou core) e muscleGroups coerentes; region core é somente para abdômen.
+8. Use metas Mifflin-St Jeor: TMB ${nutritionTargets.tmb} kcal, GET ${nutritionTargets.get} kcal, alvo ${nutritionTargets.calories} kcal, proteína ${nutritionTargets.protein}g, gordura ${nutritionTargets.fat}g, carboidrato ${nutritionTargets.carbs}g. Respeite os limites de superávit/déficit informados. Com IMC ${nutritionTargets.bmi} na faixa saudável, não recomende perda de peso e oriente manutenção/recomposição; abaixo de IMC 18,5, nunca prescreva déficit.
+Preserve exatamente a estrutura da dieta (dailyTargets, mealsPlan, strategyTip e alternatives) e retorne somente os campos definidos no schema JSON.`;
     const payload = {
       systemInstruction: { parts: [{ text: workoutSystemInstruction }] },
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
@@ -3632,15 +4057,17 @@ Cada exercício também deve incluir region (upper, lower ou core) e muscleGroup
                       properties: {
                         name: { type: 'STRING' },
                         warmupSets: { type: 'NUMBER', minimum: 0, maximum: 2 },
-                        workingSets: { type: 'NUMBER' },
+                        workingSets: { type: 'NUMBER', minimum: 2, maximum: 3 },
+                        restSeconds: { type: 'NUMBER', minimum: 120, maximum: 120 },
                         repsRange: { type: 'STRING' },
+                        warmupNotes: { type: 'STRING' },
                         region: { type: 'STRING', enum: ['upper', 'lower', 'core'] },
                         muscleGroups: {
                           type: 'ARRAY',
                           items: { type: 'STRING', enum: MUSCLE_FOCUS_OPTIONS.map(group => group.id) }
                         }
                       },
-                      required: ['name', 'warmupSets', 'workingSets', 'repsRange', 'region', 'muscleGroups']
+                      required: ['name', 'warmupSets', 'workingSets', 'restSeconds', 'repsRange', 'region', 'muscleGroups']
                     }
                   }
                 },
@@ -3657,28 +4084,67 @@ Cada exercício também deve incluir region (upper, lower ou core) e muscleGroup
     const plan = parseAiJson(result?.candidates?.[0]?.content?.parts?.[0]?.text);
     const hasMealAlternatives = Array.isArray(plan.mealsPlan) && plan.mealsPlan.length > 0 &&
       plan.mealsPlan.every(meal => Array.isArray(meal.alternatives) && meal.alternatives.length >= 2);
+    const mealCalories = (plan.mealsPlan || []).reduce((total, meal) => total + (Number(meal.calories) || 0), 0);
+    const mealProtein = (plan.mealsPlan || []).reduce((total, meal) => total + (Number(meal.protein) || 0), 0);
+    const hasRealisticMealTotals = Math.abs(mealCalories - nutritionTargets.calories) <= nutritionTargets.calories * 0.1 &&
+      Math.abs(mealProtein - nutritionTargets.protein) <= nutritionTargets.protein * 0.2;
     const hasValidWorkoutProgram = !includeWorkout || isValidAiWorkoutProgram(plan.suggestedWorkouts);
-    if (!hasMealAlternatives || !hasValidWorkoutProgram) {
-      throw new Error('O plano gerado não trouxe alternativas de refeições ou cinco fichas válidas com 5 a 7 exercícios cada.');
+    if (!hasMealAlternatives || !hasRealisticMealTotals || !hasValidWorkoutProgram) {
+      throw new Error('O plano gerado não trouxe refeições dentro das metas nutricionais ou cinco fichas válidas com 4 a 6 exercícios cada.');
     }
     if (!includeWorkout) plan.suggestedWorkouts = [];
     nut.goal = {
-      objective,
-      calories: Math.round(plan.dailyTargets.calories || 2200),
-      protein: Math.round(plan.dailyTargets.protein || 160),
-      carbs: Math.round(plan.dailyTargets.carbs || 240),
-      fat: Math.round(plan.dailyTargets.fat || 65)
+      objective: nutritionTargets.shouldRecompose
+        ? 'Recomposição Corporal'
+        : nutritionTargets.shouldAvoidCut
+          ? 'Manutenção'
+          : objective,
+      calories: nutritionTargets.calories,
+      protein: nutritionTargets.protein,
+      carbs: nutritionTargets.carbs,
+      fat: nutritionTargets.fat
     };
+    plan.dailyTargets = { ...nutritionTargets };
+    delete plan.dailyTargets.tmb;
+    delete plan.dailyTargets.get;
+    delete plan.dailyTargets.bmi;
+    delete plan.dailyTargets.minimumTargetBmi;
+    delete plan.dailyTargets.shouldRecompose;
+    delete plan.dailyTargets.shouldAvoidCut;
+    if (nutritionTargets.shouldAvoidCut) {
+      plan.strategyTip = nutritionTargets.shouldRecompose
+        ? `IMC ${nutritionTargets.bmi} já está em faixa saudável: sem meta de perda de peso. Priorize recomposição corporal, manutenção e ganho de massa magra. ${plan.strategyTip || ''}`
+        : `IMC ${nutritionTargets.bmi} abaixo da faixa saudável: não use meta de perda ou déficit calórico e procure orientação profissional. ${plan.strategyTip || ''}`;
+    }
     nut.dietPlan = plan;
     saveData(true);
     showToast('Plano personalizado gerado!', 'success');
   } catch (err) {
     console.error('Falha ao gerar plano personalizado:', err);
     const fallbackPlan = buildLocalFallbackPlan(profile.name, objective, stats, prefs, includeWorkout, availableFoods, trainingSetup, trainingFocus);
-    nut.goal = { objective, ...fallbackPlan.dailyTargets };
+    fallbackPlan.dailyTargets = {
+      calories: nutritionTargets.calories,
+      protein: nutritionTargets.protein,
+      carbs: nutritionTargets.carbs,
+      fat: nutritionTargets.fat
+    };
+    nut.goal = {
+      objective: nutritionTargets.shouldRecompose
+        ? 'Recomposição Corporal'
+        : nutritionTargets.shouldAvoidCut
+          ? 'Manutenção'
+          : objective,
+      ...nutritionTargets
+    };
+    delete nut.goal.tmb;
+    delete nut.goal.get;
+    delete nut.goal.bmi;
+    delete nut.goal.minimumTargetBmi;
+    delete nut.goal.shouldRecompose;
+    delete nut.goal.shouldAvoidCut;
     nut.dietPlan = fallbackPlan;
     saveData(true);
-    showToast('IA indisponível: exibindo plano local com alternativas.', 'info');
+    showToast('A IA ficou indisponível ou retornou dados fora dos limites; exibindo plano local com alternativas.', 'info');
   } finally {
     aiLoading = false;
     renderApp();
@@ -3689,7 +4155,7 @@ function applyAiWorkoutToFichas() {
   const profile = getProfile();
   const workouts = profile.nutrition.dietPlan?.suggestedWorkouts;
   if (!isValidAiWorkoutProgram(workouts)) {
-    showToast('Gere novamente o plano para importar cinco fichas com 5 a 7 exercícios e sem mistura anatômica.', 'error');
+    showToast('Gere novamente o plano para importar cinco fichas com 4 a 6 exercícios e sem mistura anatômica.', 'error');
     return;
   }
 
@@ -3706,9 +4172,10 @@ function applyAiWorkoutToFichas() {
       warmupSets: normalizeWarmupSets(ex.warmupSets),
       workingSets: Math.max(1, Math.round(ex.workingSets || 3)),
       repsRange: ex.repsRange || '8-12 repetições',
-      rest: appConfig.defaultRestSeconds || 120,
+      rest: Number(ex.restSeconds) || 120,
       videoUrl: '',
-      notes: ''
+      notes: '',
+      warmupNotes: ex.warmupNotes || ''
     }))
   }));
   appData.sharedSplits.push(...newSplits);
@@ -3742,7 +4209,7 @@ async function sendCoachChatMessage(event) {
     const splitsSummary = visibleSplits.length > 0
       ? visibleSplits.map(s => `${s.name} (${s.exercises.map(e => e.name).join(', ')})`).join(' | ')
       : 'Nenhuma ficha montada ainda';
-    const systemInstruction = `Você é o Coach IA do app Pump It, especialista em nutrição esportiva e musculação. Você está conversando com ${profile.name}. Objetivo: ${nut.goal.objective}. Meta diária: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína, ${nut.goal.carbs}g carbo, ${nut.goal.fat}g gordura. Fichas atuais: ${splitsSummary}. Seja prático e direto em português. Ao gerar treinos, siga estas regras: (1) 5 sessões ativas e 2 dias livres configuráveis; (2) nunca misture membros superiores e inferiores na mesma sessão; (3) decida dinamicamente a proporção e subdivisão dos focos pela prioridade do usuário, pelo objetivo e pelo perfil ${profile.name}, nomeando cada sessão conforme seu foco específico, sem divisão padrão; (4) ordene as sessões para alternar regiões ou ênfases e não repetir um grupo muscular em sessões consecutivas.`;
+    const systemInstruction = `Você é o Coach IA do app Pump It, especialista em nutrição esportiva e musculação. Você está conversando com ${profile.name}. Objetivo: ${nut.goal.objective}. Meta diária calculada: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína, ${nut.goal.carbs}g carbo, ${nut.goal.fat}g gordura. Fichas atuais: ${splitsSummary}. Seja prático e direto em português. Para recomendações de dieta, use TMB por Mifflin-St Jeor e GET com atividade informada; hipertrofia: superávit controlado de 250–350 kcal, proteína 1,6–2,0g/kg e gordura 0,7–0,9g/kg; recomposição: manutenção ±100 kcal e proteína 1,8–2,2g/kg; definição: déficit moderado 300–450 kcal apenas se houver excesso de peso. Nunca recomende peso-alvo abaixo da faixa saudável; com IMC saudável, sem perda de peso e priorize recomposição/massa magra. Evite volumes exagerados de comida. Ao montar treinos: 5 sessões e 2 dias livres; 4–6 exercícios por sessão, 2–3 séries válidas, aquecimento 0/1/2 e descanso 120s; não misture superiores/inferiores nem repita o mesmo músculo no mesmo ângulo/padrão motor na sessão; varie o estímulo e assegure recuperação entre dias.`;
 
     const recentTurns = nut.chatHistory.slice(-8).map(m => ({
       role: m.role === 'user' ? 'user' : 'model',
@@ -3884,8 +4351,35 @@ function renderDietaView() {
         </div>
 
         <div>
-          <label class="block text-xs font-bold text-slate-300 mb-1">Peso, Altura e Nível de Atividade</label>
-          <input type="text" id="ai-goal-stats" placeholder="Ex: 78kg, 1,75m, treino 4x na semana" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-2.5 text-xs text-white outline-none" />
+          <p class="mb-1 text-xs font-bold text-slate-300">Dados para estimativa de TMB e GET (Mifflin-St Jeor)</p>
+          <div class="grid grid-cols-2 gap-2">
+            <label class="text-[10px] text-slate-400">Idade (anos)
+              <input id="ai-goal-age" type="number" min="18" max="100" required placeholder="Ex.: 30" class="mt-1 w-full rounded-md border border-white/10 bg-surface-950 px-3 py-2.5 text-xs text-white outline-none" />
+            </label>
+            <label class="text-[10px] text-slate-400">Sexo / perfil
+              <select id="ai-goal-sex" required class="mt-1 w-full rounded-md border border-white/10 bg-surface-950 px-3 py-2.5 text-xs text-white outline-none">
+                <option value="">Selecione</option>
+                <option value="female">Feminino</option>
+                <option value="male">Masculino</option>
+                <option value="other">Outro / perfil médio</option>
+              </select>
+            </label>
+            <label class="text-[10px] text-slate-400">Peso (kg)
+              <input id="ai-goal-weight" type="number" min="30" max="300" step="0.1" required placeholder="Ex.: 68" class="mt-1 w-full rounded-md border border-white/10 bg-surface-950 px-3 py-2.5 text-xs text-white outline-none" />
+            </label>
+            <label class="text-[10px] text-slate-400">Altura (cm)
+              <input id="ai-goal-height" type="number" min="120" max="230" step="1" required placeholder="Ex.: 170" class="mt-1 w-full rounded-md border border-white/10 bg-surface-950 px-3 py-2.5 text-xs text-white outline-none" />
+            </label>
+          </div>
+          <label class="mt-2 block text-[10px] text-slate-400">Nível de atividade
+            <select id="ai-goal-activity" required class="mt-1 w-full rounded-md border border-white/10 bg-surface-950 px-3 py-2.5 text-xs text-white outline-none">
+              <option value="1.2">Sedentário / pouco exercício</option>
+              <option value="1.375">Leve: 1–3 dias por semana</option>
+              <option value="1.55" selected>Moderado: 3–5 dias por semana</option>
+              <option value="1.725">Alto: 6–7 dias por semana</option>
+              <option value="1.9">Muito alto: treino físico intenso</option>
+            </select>
+          </label>
         </div>
 
         <div>
@@ -3950,7 +4444,7 @@ function renderDietaView() {
           ${hasImportableWorkoutProgram ? `
             <div class="pt-2 border-t subtle-border">
               <div class="mb-2 flex items-center justify-between gap-2">
-                <span class="text-xs font-extrabold text-white">5 fichas • 5 a 7 exercícios cada • 2 dias livres</span>
+                <span class="text-xs font-extrabold text-white">5 fichas • 4 a 6 exercícios cada • 2 dias livres</span>
                 <button onclick="applyAiWorkoutToFichas()" class="rounded-full bg-brand px-3 py-1.5 text-[11px] font-extrabold text-slate-950">
                   Salvar agenda
                 </button>
@@ -4487,7 +4981,30 @@ function renderProfileSettingsView() {
       </div>
       <button type="submit" ${profileAvatarCompressing ? 'disabled' : ''} class="w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950 disabled:opacity-50">Salvar perfil</button>
     </form>
+    <div class="glass-card rounded-3xl p-4 mb-4">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Atualizações do app</h3>
+      <p class="mt-1 text-[11px] text-slate-400">Atualiza os arquivos do app sem apagar sua conta ou seus dados salvos.</p>
+      <button type="button" onclick="updateAppVersion()" class="mt-3 w-full rounded-full bg-brand/15 py-3 text-xs font-extrabold text-brand">Atualizar Versão do App</button>
+    </div>
   `;
+}
+
+async function updateAppVersion() {
+  try {
+    if (!('caches' in window)) throw new Error('Este navegador não permite atualizar o cache do app.');
+    const cacheNames = await window.caches.keys();
+    await Promise.all(cacheNames
+      .filter(cacheName => cacheName.startsWith(APP_CACHE_PREFIX))
+      .map(cacheName => window.caches.delete(cacheName)));
+
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (registration) await registration.update();
+    showToast('Versão atualizada. Recarregando o app...', 'success');
+    window.location.reload();
+  } catch (error) {
+    console.error('Não foi possível atualizar o app:', error);
+    showToast(error.message || 'Não foi possível atualizar o app.', 'error');
+  }
 }
 
 function renderConfigView() {
@@ -4582,6 +5099,20 @@ function handleCardTouchEnd(e) {
   }
 }
 
+function registerAppServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  let isReloading = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (isReloading) return;
+    isReloading = true;
+    window.location.reload();
+  });
+
+  navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' })
+    .then(registration => registration.update())
+    .catch(error => console.warn('Não foi possível registrar o service worker:', error));
+}
+
 function renderApp() {
   const mainEl = document.getElementById('app-main');
   if (!mainEl) return;
@@ -4642,6 +5173,9 @@ Object.assign(window, {
   openExerciseFormModal,
   saveExerciseForm,
   deleteExercise,
+  openWorkoutJsonImportModal,
+  handleWorkoutJsonFile,
+  importWorkoutJson,
   setDietaSubTab,
   handleMealPhotoUpload,
   logAnalyzedMealToToday,
@@ -4684,6 +5218,7 @@ Object.assign(window, {
   resetAccountPassword,
   setAuthMode,
   signOutCurrentUser,
+  updateAppVersion,
   exportBackupJson,
   importBackupJson,
   clearAllDataToCleanState,
@@ -4692,6 +5227,8 @@ Object.assign(window, {
 });
 
 window.addEventListener('DOMContentLoaded', () => {
+  captureTotalPassCheckinFromUrl();
+  registerAppServiceWorker();
   startCloudSync();
   window.addEventListener('online', () => pullFromFirebase(true));
   document.addEventListener('visibilitychange', () => {

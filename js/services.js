@@ -406,18 +406,73 @@ export function parseAiJson(rawText) {
     .replace(/```\s*$/i, '')
     .trim();
   const parsed = JSON.parse(cleaned);
-  if (Array.isArray(parsed?.suggestedWorkouts)) {
-    parsed.suggestedWorkouts.forEach(workout => {
+  const workoutLists = [
+    parsed?.suggestedWorkouts,
+    parsed?.workouts,
+    parsed?.splits,
+    Array.isArray(parsed?.week) ? parsed.week.map(day => day?.workout || day).filter(isRecord) : null,
+    Array.isArray(parsed) ? parsed : null
+  ].filter(Array.isArray);
+  workoutLists.forEach(workouts => {
+    workouts.forEach(workout => {
       if (Array.isArray(workout?.exercises)) {
         workout.exercises.forEach(exercise => {
           if (exercise && typeof exercise === 'object') {
             exercise.warmupSets = normalizeWarmupSets(exercise.warmupSets);
+            const restSeconds = Number(exercise.restSeconds ?? exercise.rest);
+            exercise.restSeconds = Number.isFinite(restSeconds) && restSeconds > 0
+              ? restSeconds
+              : 120;
+            exercise.warmupNotes = typeof exercise.warmupNotes === 'string'
+              ? exercise.warmupNotes
+              : '';
           }
         });
       }
     });
-  }
+  });
   return parsed;
+}
+
+function getExerciseMovementPattern(exercise) {
+  const name = String(exercise?.name || '').normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+  const patterns = [
+    [/supino\s+(?:reto|horizontal)/, 'chest-press-flat'],
+    [/supino\s+inclinado/, 'chest-press-incline'],
+    [/supino\s+declinado/, 'chest-press-decline'],
+    [/supino/, 'chest-press'],
+    [/crucifixo|crossover/, 'chest-fly'],
+    [/puxada|pulldown/, 'vertical-pull'],
+    [/remada/, 'horizontal-row'],
+    [/agachamento|leg press|afundo|passada|bulgaro/, 'knee-dominant'],
+    [/romeno|stiff|terra|good morning/, 'hip-hinge'],
+    [/extensora/, 'knee-extension'],
+    [/flexora/, 'knee-flexion'],
+    [/elevacao pelvica|hip thrust|glute bridge/, 'hip-thrust'],
+    [/abducao/, 'abduction'],
+    [/panturrilha/, 'calf-raise'],
+    [/desenvolvimento/, 'overhead-press'],
+    [/elevacao lateral/, 'lateral-raise'],
+    [/face pull|crucifixo inverso|deltoide posterior/, 'rear-delt'],
+    [/rosca.*(?:martelo|hammer)|(?:martelo|hammer).*rosca/, 'hammer-curl'],
+    [/rosca.*inclinado|inclinado.*rosca/, 'incline-curl'],
+    [/rosca/, 'standard-curl'],
+    [/triceps.*(?:frances|overhead)|(?:frances|overhead).*triceps/, 'overhead-triceps'],
+    [/triceps.*testa|testa.*triceps/, 'lying-triceps'],
+    [/triceps/, 'cable-triceps']
+  ];
+  return patterns.find(([pattern]) => pattern.test(name))?.[1] || `name:${name}`;
+}
+
+export function isWorkoutExerciseRedundant(first, second) {
+  if (getExerciseMovementPattern(first) !== getExerciseMovementPattern(second)) return false;
+  const canonicalize = group => group === 'ombro_posterior' ? 'ombros' : group;
+  const firstGroups = Array.isArray(first?.muscleGroups) ? first.muscleGroups.map(canonicalize) : [];
+  const secondGroups = Array.isArray(second?.muscleGroups) ? second.muscleGroups.map(canonicalize) : [];
+  return !firstGroups.length || !secondGroups.length ||
+    firstGroups.some(group => secondGroups.includes(group));
 }
 
 function buildLocalFallbackWorkouts(trainingFocus = '') {
@@ -440,6 +495,7 @@ function buildLocalFallbackWorkouts(trainingFocus = '') {
     name,
     warmupSets: 0,
     workingSets,
+    restSeconds: 120,
     repsRange,
     region,
     muscleGroups: [muscleGroup]
@@ -637,12 +693,17 @@ function buildLocalFallbackWorkouts(trainingFocus = '') {
     triceps: ['Tríceps francês', 'Tríceps testa', 'Extensão unilateral na polia']
   };
   const completeRoutine = (routine, region) => {
-    const exercises = [...routine.exercises];
+    const exercises = [];
+    const addExerciseIfDistinct = exerciseItem => {
+      if (exercises.some(existing => isWorkoutExerciseRedundant(existing, exerciseItem))) return false;
+      exercises.push(exerciseItem);
+      return true;
+    };
+    routine.exercises.forEach(addExerciseIfDistinct);
     for (const group of routine.focusGroups) {
         for (const name of accessoriesByGroup[group] || []) {
           if (exercises.length >= 6) break;
-          if (exercises.some(exerciseItem => exerciseItem.name === name)) continue;
-          exercises.push(exercise(name, region, group, 2, '10-15 repetições'));
+          addExerciseIfDistinct(exercise(name, region, group, 2, '10-15 repetições'));
         }
         if (exercises.length >= 6) break;
     }
@@ -662,7 +723,12 @@ function buildLocalFallbackWorkouts(trainingFocus = '') {
       const hasNewGroup = groups.some(group => !warmedGroups.has(group));
       const warmupSets = hasNewGroup ? 2 : intermediateMovementPattern.test(normalizedName) ? 1 : 0;
       groups.forEach(group => warmedGroups.add(group));
-      return { ...exerciseItem, warmupSets: normalizeWarmupSets(warmupSets) };
+      return {
+        ...exerciseItem,
+        warmupSets: normalizeWarmupSets(warmupSets),
+        workingSets: Math.min(3, Math.max(2, Number(exerciseItem.workingSets) || 3)),
+        restSeconds: 120
+      };
     });
     return { ...routine, exercises: preparedExercises };
   };
@@ -682,14 +748,28 @@ function buildLocalFallbackWorkouts(trainingFocus = '') {
 }
 
 export function buildLocalFallbackPlan(profileName, objective, stats, prefs, includeWorkout, availableFoods = '', trainingSetup = '', trainingFocus = '') {
-  const weightMatch = (stats || '').match(/(\d{2,3})\s*kg/i);
-  const bodyWeight = weightMatch ? parseInt(weightMatch[1], 10) : (profileName === 'Bakkari' ? 78 : 60);
-  const isCut = objective.toLowerCase().includes('definição') || objective.toLowerCase().includes('emagrecimento');
+  const weightMatch = (stats || '').match(/(?:peso\s*:\s*)?(\d{2,3}(?:[.,]\d+)?)\s*kg/i);
+  const bodyWeight = weightMatch ? Number(weightMatch[1].replace(',', '.')) : (profileName === 'Bakkari' ? 78 : 60);
+  const heightMatch = (stats || '').match(/(?:altura\s*:\s*)?(\d[,.]\d{1,2})\s*m/i);
+  const ageMatch = (stats || '').match(/(?:idade\s*:\s*)?(\d{1,3})\s*anos?/i);
+  const sex = /sexo\s*:\s*(?:mulher|feminino)/i.test(stats || '') ? 'female'
+    : /sexo\s*:\s*(?:homem|masculino)/i.test(stats || '') ? 'male' : 'other';
+  const heightCm = heightMatch ? Number(heightMatch[1].replace(',', '.')) * 100 : 165;
+  const age = ageMatch ? Number(ageMatch[1]) : 30;
+  const activityMatch = (stats || '').match(/atividade\s*:\s*([\d.]+)/i);
+  const activityFactor = activityMatch ? Number(activityMatch[1]) : 1.55;
+  const bmr = 10 * bodyWeight + 6.25 * heightCm - 5 * age +
+    (sex === 'male' ? 5 : sex === 'female' ? -161 : -78);
+  const maintenanceCalories = Math.round(bmr * activityFactor);
+  const bmi = bodyWeight / ((heightCm / 100) ** 2);
+  const isCutRequested = objective.toLowerCase().includes('definição') || objective.toLowerCase().includes('emagrecimento');
+  const isHealthyWeight = bmi >= 18.5 && bmi < 25;
+  const isSafeToCut = bmi >= 25;
   const isBulk = objective.toLowerCase().includes('hipertrofia');
 
-  const calories = Math.round(bodyWeight * (isCut ? 26 : isBulk ? 34 : 30));
-  const protein = Math.round(bodyWeight * 2.0);
-  const fat = Math.round(bodyWeight * 0.85);
+  const calories = Math.max(0, maintenanceCalories + (isBulk ? 300 : isCutRequested && isSafeToCut ? -375 : 0));
+  const protein = Math.round(bodyWeight * (isBulk ? 1.8 : 2.0));
+  const fat = Math.round(bodyWeight * 0.8);
   const carbs = Math.max(80, Math.round((calories - (protein * 4 + fat * 9)) / 4));
   const pantryAlternative = availableFoods
     ? `Adapte usando o que informou ter em casa (${availableFoods}), mantendo uma fonte de proteína e um acompanhamento.`
@@ -739,7 +819,7 @@ export function buildLocalFallbackPlan(profileName, objective, stats, prefs, inc
         ]
       }
     ],
-    strategyTip: `Meta estimada para ${bodyWeight}kg (${objective}): cerca de ${protein}g de proteína em 4 refeições. ${availableFoods ? `Adapte as opções aos alimentos informados: ${availableFoods}.` : ''} ${trainingSetup ? `Considere a experiência/equipamentos informados: ${trainingSetup}.` : ''} ${trainingFocus ? `Prioridade de treino informada: ${trainingFocus}.` : ''} Ajuste porções conforme sua rotina e orientação profissional.`,
+    strategyTip: `Estimativa por Mifflin-St Jeor: TMB ${Math.round(bmr)} kcal e GET ${maintenanceCalories} kcal. ${isCutRequested && isHealthyWeight ? 'Seu IMC já está em faixa saudável; priorize manutenção e recomposição corporal, sem meta de perda de peso.' : isCutRequested && !isSafeToCut ? 'Não recomende perda de peso abaixo da faixa saudável; procure orientação profissional.' : ''} Meta para ${bodyWeight}kg (${objective}): ${calories} kcal, ${protein}g de proteína e ${fat}g de gordura. ${availableFoods ? `Adapte as opções aos alimentos informados: ${availableFoods}.` : ''} ${trainingSetup ? `Considere a experiência/equipamentos informados: ${trainingSetup}.` : ''} ${trainingFocus ? `Prioridade de treino informada: ${trainingFocus}.` : ''} Ajuste porções conforme sua rotina e orientação profissional.`,
     suggestedWorkouts: includeWorkout ? buildLocalFallbackWorkouts(trainingFocus) : []
   };
 }
