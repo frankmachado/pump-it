@@ -1,0 +1,53 @@
+name: Build Pump It IPA
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout do repositório
+        uses: actions/checkout@v4
+
+      - name: Configurar Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Preparar projeto Capacitor e buildar iOS
+        run: |
+          mkdir -p www
+          cp -r index.html manifest.json css js www/ 2>/dev/null || true
+          npm init -y
+          npm install @capacitor/core @capacitor/cli @capacitor/ios
+          npx cap init "Pump It" "com.bakkari.pumpit" --web-dir www
+          npx cap add ios
+          npx cap sync ios
+
+          # Configura permissões de Câmera, Galeria e GPS no Info.plist
+          PLIST="ios/App/App/Info.plist"
+          /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Usar a câmera para registrar fotos dos treinos'" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Escolher fotos da galeria para o treino'" "$PLIST" || true
+          /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string 'Registrar localização e trajeto do cardio'" "$PLIST" || true
+
+          # Compila o .app sem assinatura
+          xcodebuild -project ios/App/App.xcodeproj \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+          # Empacota em PumpIt.ipa
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/App.app Payload/
+          zip -r PumpIt.ipa Payload
+
+      - name: Disponibilizar PumpIt.ipa para download
+        uses: actions/upload-artifact@v4
+        with:
+          name: PumpIt-iOS
+          path: PumpIt.ipa
