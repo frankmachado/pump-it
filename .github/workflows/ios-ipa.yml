@@ -20,9 +20,12 @@ jobs:
           mkdir -p www
           cp -r index.html manifest.json css js www/ 2>/dev/null || true
           npm init -y
-          npm install @capacitor/core @capacitor/cli @capacitor/ios
+          npm install @capacitor/core@6 @capacitor/cli@6 @capacitor/ios@6
           npx cap init "Pump It" "com.bakkari.pumpit" --web-dir www
           npx cap add ios
+
+          # Garante iOS 14.0 no Podfile e atualiza dependências
+          sed -i '' "s/platform :ios, '13.0'/platform :ios, '14.0'/g" ios/App/Podfile
           npx cap sync ios
 
           # Configura permissões de Câmera, Galeria e GPS no Info.plist
@@ -31,8 +34,8 @@ jobs:
           /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Escolher fotos da galeria para o treino'" "$PLIST" || true
           /usr/libexec/PlistBuddy -c "Add :NSLocationWhenInUseUsageDescription string 'Registrar localização e trajeto do cardio'" "$PLIST" || true
 
-          # Compila o .app sem assinatura
-          xcodebuild -project ios/App/App.xcodeproj \
+          # Compila o .app sem assinatura usando o workspace gerado pelo CocoaPods
+          xcodebuild -workspace ios/App/App.xcworkspace \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
