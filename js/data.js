@@ -33,6 +33,7 @@ export const DEFAULT_DATA = {
       checkins: [],
       refs: {},
       logs: {},
+      workoutHistory: [],
       activeSession: null,
       nutrition: {
         goal: { objective: 'Hipertrofia', calories: 2500, protein: 175, carbs: 280, fat: 70 },
@@ -49,6 +50,7 @@ export const DEFAULT_DATA = {
       checkins: [],
       refs: {},
       logs: {},
+      workoutHistory: [],
       activeSession: null,
       nutrition: {
         goal: { objective: 'Definição & Tonificação', calories: 1850, protein: 135, carbs: 190, fat: 55 },

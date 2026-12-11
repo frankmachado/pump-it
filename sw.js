@@ -1,4 +1,4 @@
-const CACHE_NAME = 'pump-it-v3';
+const CACHE_NAME = 'pump-it-v4';
 const CACHE_PREFIX = 'pump-it-';
 const APP_SHELL = [
   './index.html',

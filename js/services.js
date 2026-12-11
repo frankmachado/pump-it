@@ -3,7 +3,6 @@ import { initializeApp } from 'https://www.gstatic.com/firebasejs/10.14.1/fireba
 import { getDatabase, onValue, ref, runTransaction } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-database.js';
 import {
   GoogleAuthProvider,
-  OAuthProvider,
   createUserWithEmailAndPassword,
   getAuth,
   onAuthStateChanged,
@@ -157,13 +156,9 @@ export function authenticateWithEmail(config, email, password, createAccount = f
 }
 
 export async function authenticateWithProvider(config, providerName) {
+  if (providerName !== 'google') throw new Error('Provedor de autenticação não suportado.');
   const auth = getFirebaseAuth(config);
-  const provider = providerName === 'apple' ? new OAuthProvider('apple.com') : new GoogleAuthProvider();
-  if (providerName === 'apple') {
-    provider.addScope('email');
-    provider.addScope('name');
-  }
-  return await signInWithPopup(auth, provider);
+  return await signInWithPopup(auth, new GoogleAuthProvider());
 }
 
 export function requestPasswordReset(config, email) {
@@ -296,9 +291,45 @@ export async function fetchPublicWorkoutCheckins(firebaseUrl, options = {}) {
   return (await res.json()) || {};
 }
 
+function validateOptionalCheckinFields(checkin) {
+  const cardioTypes = new Set(['corrida', 'caminhada', 'ciclismo']);
+  if (checkin.distanceKm !== undefined &&
+    (!cardioTypes.has(checkin.activityType) ||
+      !Number.isFinite(checkin.distanceKm) ||
+      checkin.distanceKm < 0 ||
+      checkin.distanceKm > 10000)) {
+    throw new Error('A distância cardio deve estar entre 0 e 10.000 km.');
+  }
+  if (checkin.routePoints !== undefined &&
+    (!cardioTypes.has(checkin.activityType) ||
+      !Array.isArray(checkin.routePoints) ||
+      checkin.routePoints.length > 1500 ||
+      checkin.routePoints.some(point =>
+        !Array.isArray(point) ||
+        point.length !== 2 ||
+        !Number.isFinite(point[0]) ||
+        !Number.isFinite(point[1]) ||
+        point[0] < -90 ||
+        point[0] > 90 ||
+        point[1] < -180 ||
+        point[1] > 180
+      ))) {
+    throw new Error('O trajeto deve conter no máximo 1.500 coordenadas GPS válidas.');
+  }
+  if (checkin.locationLabel !== undefined &&
+    (typeof checkin.locationLabel !== 'string' || checkin.locationLabel.length > 100)) {
+    throw new Error('O nome do local deve ter no máximo 100 caracteres.');
+  }
+  if (checkin.locationTime !== undefined &&
+    (typeof checkin.locationTime !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(checkin.locationTime))) {
+    throw new Error('O horário do local deve estar no formato HH:MM.');
+  }
+}
+
 export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin, postId = null) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !user?.uid) throw new Error('Firebase ou usuário ausente.');
+  validateOptionalCheckinFields(checkin);
   if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 115 * 1024) {
     throw new Error('A foto precisa ter menos de 115 KB após a compressão.');
   }
@@ -318,6 +349,7 @@ export async function savePublicWorkoutCheckin(firebaseUrl, user, checkin, postI
 export async function updatePublicWorkoutCheckin(firebaseUrl, user, postId, checkin) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root || !user?.uid || !postId) throw new Error('Firebase, usuário ou check-in ausente.');
+  validateOptionalCheckinFields(checkin);
   if (checkin.photoDataUrl && checkin.photoDataUrl.length >= 115 * 1024) {
     throw new Error('A foto precisa ter menos de 115 KB após a compressão.');
   }
