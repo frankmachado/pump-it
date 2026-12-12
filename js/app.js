@@ -7,6 +7,8 @@ import {
   syncPullLegacyFirebase,
   loadAccountProfile,
   saveAccountProfile,
+  loadAccountUsername,
+  saveAccountUsername,
   watchFirebaseAuth,
   watchFirebaseAccountData,
   authenticateWithEmail,
@@ -31,6 +33,7 @@ let selectedChartExercise = '';
 let authUser = null;
 let authReady = false;
 let accountProfileKey = null;
+let accountUsername = '';
 let authMode = 'signin';
 let authError = '';
 let stopWatchingAuth = null;
@@ -66,6 +69,7 @@ let manualActivityPhotoSourceDataUrl = '';
 let manualActivityPhotoCompressing = false;
 let manualActivityCheckinSaving = false;
 let manualActivityRoutePoints = [];
+let manualActivityImportedDateKey = '';
 let cardioSession = null;
 let cardioTimerId = null;
 let workoutFinishLocationLabel = '';
@@ -201,6 +205,12 @@ function getLocalDateKey(date) {
   const month = String(date.getMonth() + 1).padStart(2, '0');
   const day = String(date.getDate()).padStart(2, '0');
   return `${year}-${month}-${day}`;
+}
+
+function getUsernameForProfileKey(profileKey) {
+  return typeof profileKey === 'string' && profileKey
+    ? `@${profileKey}`
+    : '';
 }
 
 function getCheckinDurationSeconds(checkin) {
@@ -622,6 +632,7 @@ function isFirebaseConfigured() {
 
 async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu perfil') {
   accountProfileKey = profileKey;
+  accountUsername = accountUsername || getUsernameForProfileKey(profileKey);
   appConfig.activeProfile = profileKey;
   pendingProfileAvatarDataUrl = null;
   profileAvatarError = '';
@@ -663,14 +674,23 @@ async function handleAuthenticatedUser(user) {
     const profileKey = await loadAccountProfile(appConfig.firebaseUrl, user);
     authReady = true;
     if (profileKey === 'bakkari' || profileKey === 'raissa' || profileKey === user.uid) {
+      const savedUsername = await loadAccountUsername(appConfig.firebaseUrl, user);
+      accountUsername = typeof savedUsername === 'string' && savedUsername
+        ? savedUsername
+        : getUsernameForProfileKey(profileKey);
+      if (!savedUsername) {
+        await saveAccountUsername(appConfig.firebaseUrl, user, accountUsername);
+      }
       await loadAuthenticatedAccount(user, profileKey);
     } else {
       accountProfileKey = null;
+      accountUsername = '';
       renderApp();
     }
   } catch (error) {
     authReady = true;
     accountProfileKey = null;
+    accountUsername = '';
     authError = 'Não foi possível carregar sua conta. Confira a URL e as regras do Firebase.';
     console.error('Erro ao carregar conta autenticada:', error);
     renderApp();
@@ -686,6 +706,7 @@ function startFirebaseAuthListener() {
   stopWatchingAuth = null;
   authUser = null;
   accountProfileKey = null;
+  accountUsername = '';
   cloudBaseData = null;
   hasUnpushedLocalChanges = false;
   cloudPushRequired = false;
@@ -712,6 +733,7 @@ function startFirebaseAuthListener() {
         const wasAuthenticated = Boolean(authUser);
         authUser = null;
         accountProfileKey = null;
+        accountUsername = '';
         cloudBaseData = null;
         hasUnpushedLocalChanges = false;
         cloudPushRequired = false;
@@ -749,10 +771,13 @@ async function assignAccountProfile(event) {
   const profileKey = authUser.uid;
   try {
     await saveAccountProfile(appConfig.firebaseUrl, authUser, profileKey);
+    accountUsername = getUsernameForProfileKey(profileKey);
+    await saveAccountUsername(appConfig.firebaseUrl, authUser, accountUsername);
     await loadAuthenticatedAccount(authUser, profileKey, profileName);
   } catch (error) {
     authError = 'Não foi possível configurar seu perfil. Confira as regras do Realtime Database.';
     accountProfileKey = null;
+    accountUsername = '';
     console.error('Erro ao configurar perfil da conta:', error);
     renderApp();
   }
@@ -1214,6 +1239,7 @@ function renderCheckinsView() {
     });
     const cardio = isCardioActivity(checkin.activityType);
     const metrics = cardioMetrics(checkin);
+    const profileUsername = checkin.profileUsername || getUsernameForProfileKey(checkin.profileKey);
     return `
       <article class="glass-card rounded-3xl overflow-hidden">
         ${checkin.photoDataUrl ? `
@@ -1224,6 +1250,7 @@ function renderCheckinsView() {
           <div class="flex items-start justify-between gap-3 mb-3">
             <div class="min-w-0">
               <p class="text-sm font-extrabold text-white">${escapeHtml(checkin.profileName || 'Treino concluído')}</p>
+              ${profileUsername ? `<p class="text-[11px] font-semibold text-brand">${escapeHtml(profileUsername)}</p>` : ''}
               <p class="text-[11px] text-slate-400">${escapeHtml(dateLabel)}</p>
             </div>
             <div class="flex shrink-0 items-center gap-2">
@@ -1480,6 +1507,7 @@ function openManualActivityCheckin(checkinId = null, prefill = null) {
   const durationMinutes = Math.floor((durationSeconds % 3600) / 60);
   const durationRemainderSeconds = durationSeconds % 60;
   const selectedActivityType = prefill?.activityType || existingCheckin?.activityType || 'corrida';
+  manualActivityImportedDateKey = '';
   const options = ACTIVITY_TYPES.map(type =>
     `<option value="${type.id}" ${type.id === selectedActivityType ? 'selected' : ''}>${type.label}</option>`
   ).join('');
@@ -1500,6 +1528,14 @@ function openManualActivityCheckin(checkinId = null, prefill = null) {
         </div>
       </div>` : ''}
     <form onsubmit="saveManualActivityCheckin(event)" class="space-y-3">
+      <div class="rounded-xl border subtle-border bg-surface-950 p-3">
+        <p class="text-xs font-bold text-slate-300">Importar treino via JSON</p>
+        <label for="manual-activity-json-file" class="mt-2 block cursor-pointer rounded-xl bg-surface-850 px-3 py-2.5 text-center text-[11px] font-bold text-brand">Selecionar arquivo .json</label>
+        <input id="manual-activity-json-file" type="file" accept=".json,application/json" onchange="handleManualActivityJsonFile(event)" class="hidden" />
+        <textarea id="manual-activity-json-input" rows="3" spellcheck="false" placeholder='{"workoutName":"Treino A","activityType":"musculacao","durationMin":60,"exercises":[{"name":"Supino","sets":3}]}' class="mt-2 w-full rounded-xl border border-white/10 bg-surface-900 px-3 py-2 font-mono text-[10px] text-white outline-none"></textarea>
+        <button type="button" onclick="importManualActivityJson()" class="mt-2 w-full rounded-xl bg-brand/15 px-3 py-2.5 text-[11px] font-bold text-brand">Preencher atividade</button>
+        <p id="manual-activity-json-error" role="alert" class="mt-2 hidden text-[11px] text-rose-300"></p>
+      </div>
       <div>
         <label for="manual-activity-type" class="mb-1 block text-xs font-bold text-slate-300">Atividade</label>
           <select id="manual-activity-type" onchange="toggleManualActivityType(this.value)" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white">
@@ -1572,6 +1608,93 @@ function openManualActivityCheckin(checkinId = null, prefill = null) {
   if (manualActivityPhotoSourceDataUrl) queueWorkoutPhotoRender('', 'manual-activity', true);
 }
 
+async function handleManualActivityJsonFile(event) {
+  const file = event.currentTarget.files?.[0];
+  if (!file) return;
+  const error = document.getElementById('manual-activity-json-error');
+  try {
+    document.getElementById('manual-activity-json-input').value = await file.text();
+    if (error) error.classList.add('hidden');
+  } catch (readError) {
+    if (error) {
+      error.textContent = `Não foi possível ler o arquivo: ${readError.message}`;
+      error.classList.remove('hidden');
+    }
+  }
+}
+
+function importManualActivityJson() {
+  const error = document.getElementById('manual-activity-json-error');
+  try {
+    const raw = document.getElementById('manual-activity-json-input')?.value || '';
+    const parsed = JSON.parse(raw);
+    const imported = Array.isArray(parsed) ? { exercises: parsed } : parsed;
+    if (!imported || typeof imported !== 'object') {
+      throw new Error('O JSON deve ser um objeto de check-in ou conter exercícios.');
+    }
+    const exercises = Array.isArray(imported.exercises) ? imported.exercises : [];
+    const exerciseSets = exercises.reduce((total, exercise) => {
+      const sets = Array.isArray(exercise?.sets)
+        ? exercise.sets.length
+        : Number(exercise?.sets ?? exercise?.workingSets) || 0;
+      return total + sets;
+    }, 0);
+    const totalWorkingDone = imported.totalWorkingDone === undefined && exercises.length
+      ? exerciseSets
+      : Number(imported.totalWorkingDone ?? 0);
+    const activityType = ACTIVITY_TYPES.some(type => type.id === imported.activityType)
+      ? imported.activityType
+      : exercises.length ? 'musculacao' : '';
+    const dateKey = typeof imported.dateKey === 'string' ? imported.dateKey : '';
+    if (dateKey && (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey) ||
+      getLocalDateKey(new Date(`${dateKey}T12:00:00`)) !== dateKey)) {
+      throw new Error('A data deve estar no formato YYYY-MM-DD e ser válida.');
+    }
+    const durationSeconds = Number(imported.durationSeconds) > 0
+      ? Number(imported.durationSeconds)
+      : Number(imported.durationMin) > 0
+        ? Number(imported.durationMin) * 60
+        : 0;
+    if (!activityType || !Number.isInteger(totalWorkingDone) || totalWorkingDone < 0 || totalWorkingDone > 1000) {
+      throw new Error('Informe uma atividade válida e até 1.000 séries concluídas.');
+    }
+    if (durationSeconds && (!Number.isInteger(durationSeconds) || durationSeconds > 86400)) {
+      throw new Error('A duração precisa estar entre 1 segundo e 24 horas.');
+    }
+
+    document.getElementById('manual-activity-name').value =
+      String(imported.workoutName || imported.name || '').slice(0, 80);
+    document.getElementById('manual-activity-type').value = activityType;
+    toggleManualActivityType(activityType);
+    const minutes = Math.floor(durationSeconds / 60);
+    document.getElementById('manual-activity-hours').value = Math.floor(minutes / 60);
+    document.getElementById('manual-activity-minutes').value = Math.floor(minutes % 60);
+    document.getElementById('manual-activity-seconds').value = Math.floor(durationSeconds % 60);
+    document.getElementById('manual-activity-sets').value = totalWorkingDone;
+    document.getElementById('manual-activity-volume').value = Number(imported.totalVolume) || 0;
+    document.getElementById('manual-activity-reps').value = Number(imported.totalReps) || 0;
+    document.getElementById('manual-activity-observations').value =
+      String(imported.observations || '').slice(0, 500);
+    document.getElementById('manual-activity-distance').value = Number(imported.distanceKm) || 0;
+    manualActivityImportedDateKey = dateKey;
+    queueWorkoutPhotoRender('', 'manual-activity');
+    if (error) {
+      error.textContent = dateKey ? `Atividade preenchida; a data ${dateKey} será usada ao salvar.` : 'Atividade preenchida.';
+      error.classList.remove('hidden');
+      error.classList.replace('text-rose-300', 'text-brand');
+    }
+  } catch (importError) {
+    if (error) {
+      error.classList.remove('text-brand');
+      error.classList.add('text-rose-300');
+      error.textContent = importError instanceof SyntaxError
+        ? `JSON inválido: ${importError.message}`
+        : importError.message || 'Não foi possível importar a atividade.';
+      error.classList.remove('hidden');
+    }
+  }
+}
+
 function toggleManualActivityType(activityType) {
   const distanceWrap = document.getElementById('manual-activity-distance-wrap');
   if (distanceWrap) distanceWrap.classList.toggle('hidden', !isCardioActivity(activityType));
@@ -1618,7 +1741,8 @@ async function handleManualActivityPhoto(event) {
 async function saveManualActivityCheckin(event) {
   event.preventDefault();
   if (!authUser || !accountProfileKey || manualActivityCheckinSaving || manualActivityPhotoCompressing) return;
-  if (!manualActivityCheckinEditingId && selectedCheckinDateKey !== getLocalDateKey(new Date())) {
+  if (!manualActivityCheckinEditingId && !manualActivityImportedDateKey &&
+    selectedCheckinDateKey !== getLocalDateKey(new Date())) {
     showToast('Só é possível registrar atividades na data de hoje.', 'error');
     return;
   }
@@ -1673,13 +1797,27 @@ async function saveManualActivityCheckin(event) {
     error.classList.add('hidden');
   }
 
+  let firebasePhotoDataUrl = '';
+  if (manualActivityPhotoDataUrl) {
+    try {
+      firebasePhotoDataUrl = await compressWorkoutCardForFirebase(manualActivityPhotoDataUrl);
+    } catch (compressionError) {
+      if (error) {
+        error.textContent = compressionError.message;
+        error.classList.remove('hidden');
+      }
+      if (button) button.disabled = false;
+      return;
+    }
+  }
   const checkin = {
     ...(existingCheckin || {}),
     profileKey: accountProfileKey,
     profileName: getProfile().name,
+    profileUsername: accountUsername || getUsernameForProfileKey(accountProfileKey),
     workoutName: nameInput || activity.label,
     activityType,
-    dateKey: existingCheckin?.dateKey || getLocalDateKey(new Date()),
+    dateKey: manualActivityImportedDateKey || existingCheckin?.dateKey || getLocalDateKey(new Date()),
     durationSeconds,
     durationMin,
     totalWorkingDone: Number(document.getElementById('manual-activity-sets').value),
@@ -1698,7 +1836,7 @@ async function saveManualActivityCheckin(event) {
             : getLocalClockTime()
         }
       : {}),
-    ...(manualActivityPhotoDataUrl ? { photoDataUrl: manualActivityPhotoDataUrl } : {})
+    ...(firebasePhotoDataUrl ? { photoDataUrl: firebasePhotoDataUrl } : {})
   };
   delete checkin.tpCheckinTime;
   if (!isCardioActivity(activityType)) {
@@ -2380,6 +2518,7 @@ function finishWorkoutSession() {
   pendingWorkoutCheckin = totalWorkingDone > 0 ? {
     profileKey: accountProfileKey,
     profileName: profile.name,
+    profileUsername: accountUsername || getUsernameForProfileKey(accountProfileKey),
     splitId: split.id,
     workoutName: split.name,
     activityType: 'musculacao',
@@ -2869,18 +3008,20 @@ function drawPumpItSignature(context, x, y, align = 'right', fontSize = 34, uppe
   context.textAlign = 'left';
 }
 
-async function buildWorkoutPhotoCard(sourceDataUrl, target, templateId, width, quality) {
+async function buildWorkoutPhotoCard(sourceDataUrl, target, templateId, renderToken = workoutPhotoRenderRequestId) {
   const values = getWorkoutStoryValues(target);
   const template = WORKOUT_PHOTO_TEMPLATES.find(option => option.id === templateId);
   if (!template) throw new Error('Selecione um modelo válido para o card.');
 
   const image = await loadWorkoutCheckinDataUrl(sourceDataUrl);
+  if (renderToken !== workoutPhotoRenderRequestId) return null;
   const canvas = document.createElement('canvas');
-  const height = Math.round(width * WORKOUT_STORY_HEIGHT / WORKOUT_STORY_WIDTH);
-  canvas.width = width;
-  canvas.height = height;
+  canvas.width = WORKOUT_STORY_WIDTH;
+  canvas.height = WORKOUT_STORY_HEIGHT;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Este navegador não permite criar o card.');
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.clearRect(0, 0, canvas.width, canvas.height);
   context.setTransform(
     canvas.width / WORKOUT_STORY_WIDTH,
     0,
@@ -2998,7 +3139,7 @@ async function buildWorkoutPhotoCard(sourceDataUrl, target, templateId, width, q
     context.textAlign = 'left';
   }
 
-  return canvas.toDataURL('image/jpeg', quality);
+  return canvas;
 }
 
 function setWorkoutStoryBusy(target, isBusy) {
@@ -3042,26 +3183,12 @@ async function renderWorkoutPhotoTemplate(target, requestId, previousOutput) {
   const status = document.getElementById(`${target}-photo-status`);
   const error = document.getElementById(`${target}-photo-error`);
   try {
-    let width = 720;
-    let card = '';
-    for (let attempt = 0; attempt < 20; attempt++) {
-      card = await buildWorkoutPhotoCard(
-        sourceDataUrl,
-        target,
-        pendingWorkoutPhotoTemplate,
-        width,
-        0.65
-      );
-      if (card.length < MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) break;
-      width = Math.floor(width * 0.9);
-    }
-    if (!card || card.length >= MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) {
-      throw new Error('Não foi possível reduzir o card para menos de 115 KB.');
-    }
-    if (requestId !== workoutPhotoRenderRequestId) return;
+    const canvas = await buildWorkoutPhotoCard(sourceDataUrl, target, pendingWorkoutPhotoTemplate, requestId);
+    if (!canvas || requestId !== workoutPhotoRenderRequestId) return;
+    const card = canvas.toDataURL('image/jpeg', 0.92);
     setWorkoutStoryOutput(target, card);
     renderWorkoutStoryPreview(target, card);
-    if (status) status.textContent = `Prévia 9:16 pronta (${(card.length / 1024).toFixed(1)} KB).`;
+    if (status) status.textContent = `Prévia 9:16 em alta resolução (${(card.length / 1024).toFixed(1)} KB).`;
   } catch (renderError) {
     if (requestId !== workoutPhotoRenderRequestId) return;
     setWorkoutStoryOutput(target, target === 'manual-activity' ? previousOutput : '');
@@ -3087,6 +3214,7 @@ function queueWorkoutPhotoRender(frameValue, target, force = false) {
   const previousOutput = getWorkoutStoryOutput(target);
   setWorkoutStoryBusy(target, true);
   setWorkoutStoryOutput(target, '');
+  renderWorkoutStoryPreview(target, '');
   if (target === 'workout') workoutCheckinPhotoPublished = false;
   const status = document.getElementById(`${target}-photo-status`);
   const error = document.getElementById(`${target}-photo-error`);
@@ -3163,6 +3291,26 @@ function workoutStoryBlob(dataUrl) {
   return new Blob([bytes], { type: mimeType });
 }
 
+async function compressWorkoutCardForFirebase(dataUrl) {
+  const image = await loadWorkoutCheckinDataUrl(dataUrl);
+  const canvas = document.createElement('canvas');
+  canvas.width = 540;
+  canvas.height = 960;
+  const context = canvas.getContext('2d');
+  if (!context) throw new Error('Este navegador não permite comprimir a foto para o Firebase.');
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.drawImage(image, 0, 0, canvas.width, canvas.height);
+  let photoDataUrl = canvas.toDataURL('image/jpeg', 0.65);
+  for (let quality = 0.6; photoDataUrl.length >= MAX_CHECKIN_PHOTO_DATA_URL_LENGTH && quality >= 0.3; quality -= 0.1) {
+    photoDataUrl = canvas.toDataURL('image/jpeg', quality);
+  }
+  if (photoDataUrl.length >= MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) {
+    throw new Error('Não foi possível comprimir a foto para o limite de 115 KB do Firebase.');
+  }
+  return photoDataUrl;
+}
+
 function getWorkoutStoryFileName(values) {
   const workoutName = values.workoutName.normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
@@ -3185,10 +3333,10 @@ async function saveWorkoutPhotoToDevice(target) {
       sourceDataUrl,
       target,
       pendingWorkoutPhotoTemplate,
-      WORKOUT_STORY_WIDTH,
-      0.92
+      workoutPhotoRenderRequestId
     );
-    const blob = workoutStoryBlob(canvas);
+    if (!canvas) return;
+    const blob = workoutStoryBlob(canvas.toDataURL('image/jpeg', 0.92));
     const canShareFile = typeof File === 'function' && navigator.share;
     const file = canShareFile
       ? new File([blob], getWorkoutStoryFileName(values), { type: 'image/jpeg' })
@@ -3389,8 +3537,9 @@ async function saveWorkoutCheckinPhoto() {
     const updatedCheckin = {
       ...pendingWorkoutCheckin,
       ...values,
+      profileUsername: accountUsername || getUsernameForProfileKey(accountProfileKey),
       durationMin: Math.max(1, Math.round(values.durationSeconds / 60)),
-      photoDataUrl
+      photoDataUrl: await compressWorkoutCardForFirebase(photoDataUrl)
     };
     await updatePublicWorkoutCheckin(appConfig.firebaseUrl, authUser, postId, updatedCheckin);
     pendingWorkoutCheckin = updatedCheckin;

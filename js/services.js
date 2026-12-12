@@ -279,6 +279,18 @@ export async function saveAccountProfile(firebaseUrl, user, profileKey) {
   });
 }
 
+export function loadAccountUsername(firebaseUrl, user) {
+  return firebaseUserRequest(firebaseUrl, user, 'username');
+}
+
+export async function saveAccountUsername(firebaseUrl, user, username) {
+  await firebaseUserRequest(firebaseUrl, user, 'username', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(username)
+  });
+}
+
 export async function fetchPublicWorkoutCheckins(firebaseUrl, options = {}) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root) throw new Error('URL do Realtime Database ausente.');
@@ -401,9 +413,10 @@ export async function syncPullLegacyFirebase(firebaseUrl, user) {
   return await res.json();
 }
 
-export async function callGeminiApi(apiKey, payload, maxRetries = 2) {
+export async function callGeminiApi(apiKey, payload, maxRetries = 2, model = 'gemini-3-flash-preview') {
   const cleanKey = (apiKey || '').trim();
-  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${cleanKey}`;
+  if (!cleanKey) throw new Error('Informe uma Gemini API Key.');
+  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
   let delay = 1000;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {

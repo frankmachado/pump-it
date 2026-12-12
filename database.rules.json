@@ -11,6 +11,10 @@
         "profileKey": {
           ".write": "auth != null && auth.uid === $uid && ((!data.exists() && newData.val() === auth.uid) || (data.exists() && newData.exists() && newData.val() === data.val()))",
           ".validate": "newData.val() === data.val() || (!data.exists() && newData.val() === auth.uid)"
+        },
+        "username": {
+          ".write": "auth != null && auth.uid === $uid && (!data.exists() || (newData.exists() && newData.val() === data.val()))",
+          ".validate": "newData.isString() && newData.val().length > 1 && newData.val().length <= 41"
         }
       }
     },
@@ -22,6 +26,9 @@
         ".validate": "newData.hasChildren(['uid', 'profileKey', 'profileName', 'workoutName', 'activityType', 'dateKey', 'durationMin', 'totalWorkingDone', 'totalVolume', 'createdAt']) && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val() && (newData.child('activityType').val() === 'musculacao' || newData.child('activityType').val() === 'corrida' || newData.child('activityType').val() === 'caminhada' || newData.child('activityType').val() === 'ciclismo' || newData.child('activityType').val() === 'natacao' || newData.child('activityType').val() === 'outro')",
         "profileName": {
           ".validate": "newData.isString() && newData.val().length <= 40"
+        },
+        "profileUsername": {
+          ".validate": "newData.isString() && newData.val().length > 1 && newData.val().length <= 41"
         },
         "activityType": {
           ".validate": "newData.isString()"
