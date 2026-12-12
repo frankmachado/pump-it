@@ -11,7 +11,7 @@
   <meta name="mobile-web-app-capable" content="yes" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="apple-touch-icon" href="data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%2300d48a'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' font-size='290'%3E%F0%9F%92%AA%3C/text%3E%3C/svg%3E" />
-  <title>Pump It • Bakkari & Raíssa</title>
+  <title>Pump It</title>
 
   <!-- Tailwind CSS -->
   <script src="https://cdn.tailwindcss.com"></script>
@@ -73,6 +73,10 @@
         <button id="btn-profile-raissa" onclick="switchProfile('raissa')" class="px-4 py-1.5 rounded-full text-xs font-bold transition-all min-h-[34px] flex items-center gap-1.5">
           Raíssa
         </button>
+      </div>
+      <div id="header-profile-identity" class="hidden min-w-0 max-w-[132px] flex-col items-end leading-tight">
+        <span id="header-profile-name" class="max-w-full truncate text-[11px] font-bold text-white"></span>
+        <span id="header-profile-username" class="max-w-full truncate text-[9px] font-semibold text-brand"></span>
       </div>
     </div>
   </header>

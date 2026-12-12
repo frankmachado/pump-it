@@ -9,8 +9,6 @@ import {
   saveAccountProfile,
   loadAccountUsername,
   saveAccountUsername,
-  loadAccountProfileName,
-  saveAccountProfileName,
   watchFirebaseAuth,
   watchFirebaseAccountData,
   authenticateWithEmail,
@@ -210,7 +208,9 @@ function getLocalDateKey(date) {
 }
 
 function getUsernameForProfileKey(profileKey) {
-  return typeof profileKey === 'string' ? profileKey : '';
+  return typeof profileKey === 'string' && profileKey
+    ? `@${profileKey}`
+    : '';
 }
 
 function getCheckinDurationSeconds(checkin) {
@@ -670,43 +670,46 @@ async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu per
 async function handleAuthenticatedUser(user) {
   authUser = user;
   authError = '';
+  let storedProfileKey = null;
   try {
-    const profileKey = await loadAccountProfile(appConfig.firebaseUrl, user);
-    authReady = true;
-    if (profileKey === 'bakkari' || profileKey === 'raissa' || profileKey === user.uid) {
-      const [savedUsername, savedProfileName] = await Promise.all([
-        loadAccountUsername(appConfig.firebaseUrl, user),
-        loadAccountProfileName(appConfig.firebaseUrl, user)
-      ]);
-      accountUsername = typeof savedUsername === 'string' && savedUsername
-        ? savedUsername
-        : getUsernameForProfileKey(profileKey);
-      if (!savedUsername) {
-        await saveAccountUsername(appConfig.firebaseUrl, user, accountUsername);
-      }
-      await loadAuthenticatedAccount(
-        user,
-        profileKey,
-        savedProfileName || user.displayName || user.email?.split('@')[0] || 'Meu perfil'
-      );
-      if (!savedProfileName) {
-        await saveAccountProfileName(
-          appConfig.firebaseUrl,
-          user,
-          appData.profiles[profileKey]?.name || 'Meu perfil'
-        );
-      }
-    } else {
-      accountProfileKey = null;
-      accountUsername = '';
-      renderApp();
-    }
+    storedProfileKey = await loadAccountProfile(appConfig.firebaseUrl, user);
   } catch (error) {
-    authReady = true;
-    accountProfileKey = null;
-    accountUsername = '';
-    authError = 'Não foi possível carregar sua conta. Confira a URL e as regras do Firebase.';
-    console.error('Erro ao carregar conta autenticada:', error);
+    console.warn('Não foi possível ler o profileKey; usando o UID da conta:', error);
+  }
+
+  const hasStoredProfileKey = typeof storedProfileKey === 'string' && Boolean(storedProfileKey);
+  const profileKey = hasStoredProfileKey ? storedProfileKey : user.uid;
+  accountProfileKey = profileKey;
+  accountUsername = getUsernameForProfileKey(profileKey);
+
+  if (!hasStoredProfileKey) {
+    try {
+      await saveAccountProfile(appConfig.firebaseUrl, user, profileKey);
+    } catch (error) {
+      console.warn('Não foi possível persistir o profileKey:', error);
+      showToast('Perfil carregado; o identificador não foi sincronizado com o Firebase.', 'error');
+    }
+  }
+
+  try {
+    const savedUsername = await loadAccountUsername(appConfig.firebaseUrl, user);
+    if (typeof savedUsername === 'string' && savedUsername) accountUsername = savedUsername;
+    else await saveAccountUsername(appConfig.firebaseUrl, user, accountUsername);
+  } catch (error) {
+    console.warn('Não foi possível sincronizar o @username; usando o identificador fixo:', error);
+    showToast('Perfil carregado; o @username não foi sincronizado com o Firebase.', 'error');
+  }
+
+  authReady = true;
+  try {
+    await loadAuthenticatedAccount(
+      user,
+      profileKey,
+      user.displayName || user.email?.split('@')[0] || 'Meu perfil'
+    );
+  } catch (error) {
+    console.error('Erro ao carregar dados da conta:', error);
+    showToast('Não foi possível sincronizar os dados da conta. Tente novamente quando a conexão estiver disponível.', 'error');
     renderApp();
   }
 }
@@ -769,31 +772,6 @@ function startFirebaseAuthListener() {
   } catch (error) {
     authReady = true;
     authError = error.message || 'Configuração Firebase inválida.';
-    renderApp();
-  }
-}
-
-async function assignAccountProfile(event) {
-  event.preventDefault();
-  if (!authUser) return;
-  const profileName = document.getElementById('account-profile-name')?.value.trim();
-  if (!profileName || profileName.length > 40) {
-    authError = 'Informe um nome de perfil com até 40 caracteres.';
-    renderApp();
-    return;
-  }
-  const profileKey = authUser.uid;
-  try {
-    await saveAccountProfile(appConfig.firebaseUrl, authUser, profileKey);
-    accountUsername = getUsernameForProfileKey(profileKey);
-    await saveAccountUsername(appConfig.firebaseUrl, authUser, accountUsername);
-    await saveAccountProfileName(appConfig.firebaseUrl, authUser, profileName);
-    await loadAuthenticatedAccount(authUser, profileKey, profileName);
-  } catch (error) {
-    authError = 'Não foi possível configurar seu perfil. Confira as regras do Realtime Database.';
-    accountProfileKey = null;
-    accountUsername = '';
-    console.error('Erro ao configurar perfil da conta:', error);
     renderApp();
   }
 }
@@ -2048,11 +2026,26 @@ function updateHeaderAndNavUI() {
   const btnB = document.getElementById('btn-profile-bakkari');
   const btnR = document.getElementById('btn-profile-raissa');
   const profileSwitcher = document.getElementById('profile-switcher');
+  const headerIdentity = document.getElementById('header-profile-identity');
+  const profile = getProfile();
+  const profileUsername = accountUsername || getUsernameForProfileKey(accountProfileKey);
+  const formattedUsername = profileUsername.startsWith('@') ? profileUsername : `@${profileUsername}`;
   if (profileSwitcher) {
     profileSwitcher.classList.toggle(
       'hidden',
       !authUser || !['bakkari', 'raissa'].includes(accountProfileKey)
     );
+  }
+  if (headerIdentity) {
+    const nameElement = document.getElementById('header-profile-name');
+    const usernameElement = document.getElementById('header-profile-username');
+    if (nameElement) nameElement.textContent = profile.name || '';
+    if (usernameElement) usernameElement.textContent = formattedUsername;
+    headerIdentity.classList.toggle(
+      'hidden',
+      !authUser || ['bakkari', 'raissa'].includes(accountProfileKey)
+    );
+    headerIdentity.classList.toggle('flex', Boolean(authUser && !['bakkari', 'raissa'].includes(accountProfileKey)));
   }
 
   if (btnB && btnR) {
@@ -2066,8 +2059,7 @@ function updateHeaderAndNavUI() {
     btnR.classList.toggle('hidden', accountProfileKey !== 'raissa');
     const activeProfileButton = accountProfileKey === 'bakkari' ? btnB : btnR;
     if (activeProfileButton && authUser) {
-      const profile = getProfile();
-      activeProfileButton.innerHTML = `${profile.avatarDataUrl ? `<img src="${escapeAttr(profile.avatarDataUrl)}" alt="" class="h-5 w-5 rounded-full object-cover" />` : ''}<span>${escapeHtml(profile.name)}</span>`;
+      activeProfileButton.innerHTML = `${profile.avatarDataUrl ? `<img src="${escapeAttr(profile.avatarDataUrl)}" alt="" class="h-5 w-5 rounded-full object-cover" />` : ''}<span class="max-w-[72px] truncate">${escapeHtml(profile.name)}</span><span class="text-[9px] opacity-75">${escapeHtml(formattedUsername)}</span>`;
     }
   }
 
@@ -5799,7 +5791,9 @@ function renderLoginView() {
       <div class="text-center pt-8 pb-2">
         <div class="text-4xl mb-3">💪</div>
         <h2 class="font-display text-2xl font-black text-white">Pump It</h2>
-        <p class="text-sm text-slate-400 mt-1">Entre para acessar seus treinos e sua dieta em qualquer dispositivo.</p>
+        <p class="text-sm text-slate-400 mt-1">${authMode === 'signup'
+          ? 'Crie sua conta para salvar seus treinos e acompanhar seu progresso.'
+          : 'Entre para acessar seus treinos e acompanhar seu progresso em qualquer dispositivo.'}</p>
       </div>
 
       ${authError ? `<p role="alert" class="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">${escapeHtml(authError)}</p>` : ''}
@@ -5828,25 +5822,6 @@ function renderLoginView() {
         <div class="flex items-center gap-3 text-[10px] uppercase tracking-wider text-slate-500"><span class="h-px flex-1 bg-white/10"></span>ou continuar com<span class="h-px flex-1 bg-white/10"></span></div>
         <button type="button" onclick="signInWithProvider('google')" ${firebaseConfigured ? '' : 'disabled'} class="w-full py-3 rounded-full bg-white text-slate-900 font-bold text-sm disabled:opacity-40">G &nbsp; Continuar com Google</button>
         ${!firebaseConfigured ? '<p class="text-center text-[11px] text-amber-300">Crie e configure o projeto Firebase acima para habilitar o login.</p>' : ''}
-      </div>
-    </section>
-  `;
-}
-
-function renderAccountProfileSetup() {
-  return `
-    <section class="max-w-md mx-auto pt-10 fade-in">
-      <div class="glass-card rounded-3xl p-5 space-y-4">
-        <h2 class="font-display text-xl font-black text-white">Crie seu perfil</h2>
-        ${authError ? `<p role="alert" class="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">${escapeHtml(authError)}</p>` : ''}
-        <p class="text-sm text-slate-300">Sua conta terá um perfil próprio e dados de treino e dieta separados dos perfis de Bakkari e Raíssa.</p>
-        <form onsubmit="assignAccountProfile(event)" class="space-y-4">
-          <label for="account-profile-username" class="block text-xs font-bold text-slate-300">@username (fixo)</label>
-          <input id="account-profile-username" type="text" readonly value="@${escapeAttr(getUsernameForProfileKey(authUser?.uid))}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-slate-400" />
-          <label for="account-profile-name" class="block text-xs font-bold text-slate-300">Nome de exibição</label>
-          <input id="account-profile-name" type="text" required maxlength="40" value="${escapeAttr(authUser?.displayName || authUser?.email?.split('@')[0] || '')}" placeholder="Como quer aparecer no app?" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none focus:border-brand" />
-          <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">Criar meu perfil</button>
-        </form>
       </div>
     </section>
   `;
@@ -5932,13 +5907,6 @@ async function saveProfileSettings(event) {
     return;
   }
 
-  try {
-    await saveAccountProfileName(appConfig.firebaseUrl, authUser, name);
-  } catch (error) {
-    console.error('Erro ao salvar o nome de exibição no Firebase:', error);
-    showToast('Não foi possível salvar o nome de exibição no perfil Firebase.', 'error');
-    return;
-  }
   profile.name = name;
   profile.bio = bio;
   if (pendingProfileAvatarDataUrl !== null) {
@@ -6152,12 +6120,6 @@ function renderApp() {
     mainEl.innerHTML = renderLoginView();
     return;
   }
-  if (!accountProfileKey) {
-    if (nav) nav.classList.add('hidden');
-    if (profileSwitcher) profileSwitcher.classList.add('hidden');
-    mainEl.innerHTML = renderAccountProfileSetup();
-    return;
-  }
   if (nav) nav.classList.remove('hidden');
   updateHeaderAndNavUI();
 
@@ -6249,7 +6211,6 @@ Object.assign(window, {
   saveProfileSettings,
   handleProfileAvatarUpload,
   clearProfileAvatar,
-  assignAccountProfile,
   submitEmailAuth,
   signInWithProvider,
   resetAccountPassword,
