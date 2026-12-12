@@ -14,7 +14,7 @@
         },
         "username": {
           ".write": "auth != null && auth.uid === $uid && (!data.exists() || (newData.exists() && newData.val() === data.val()))",
-          ".validate": "newData.isString() && newData.val().length > 1 && newData.val().length <= 41"
+          ".validate": "newData.isString() && newData.val() === root.child('users').child($uid).child('profileKey').val()"
         },
         "profileName": {
           ".write": "auth != null && auth.uid === $uid",
@@ -27,12 +27,12 @@
       ".indexOn": ["createdAt"],
       "$postId": {
         ".write": "auth != null && ((!data.exists() && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val()) || (data.child('uid').val() === auth.uid && (newData.val() === null || newData.child('uid').val() === auth.uid)))",
-        ".validate": "newData.hasChildren(['uid', 'profileKey', 'profileName', 'workoutName', 'activityType', 'dateKey', 'durationMin', 'totalWorkingDone', 'totalVolume', 'createdAt']) && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val() && (newData.child('activityType').val() === 'musculacao' || newData.child('activityType').val() === 'corrida' || newData.child('activityType').val() === 'caminhada' || newData.child('activityType').val() === 'ciclismo' || newData.child('activityType').val() === 'natacao' || newData.child('activityType').val() === 'outro')",
+        ".validate": "newData.hasChildren(['uid', 'profileKey', 'profileName', 'workoutName', 'activityType', 'dateKey', 'durationMin', 'totalWorkingDone', 'totalVolume', 'createdAt']) && newData.child('uid').val() === auth.uid && newData.child('profileKey').val() === root.child('users').child(auth.uid).child('profileKey').val() && (!newData.hasChild('profileUsername') || newData.child('profileUsername').val() === root.child('users').child(auth.uid).child('username').val()) && (newData.child('activityType').val() === 'musculacao' || newData.child('activityType').val() === 'corrida' || newData.child('activityType').val() === 'caminhada' || newData.child('activityType').val() === 'ciclismo' || newData.child('activityType').val() === 'natacao' || newData.child('activityType').val() === 'outro')",
         "profileName": {
           ".validate": "newData.isString() && newData.val().length <= 40"
         },
         "profileUsername": {
-          ".validate": "newData.isString() && newData.val().length > 1 && newData.val().length <= 41"
+          ".validate": "newData.isString() && newData.val() === root.child('users').child(auth.uid).child('username').val()"
         },
         "activityType": {
           ".validate": "newData.isString()"

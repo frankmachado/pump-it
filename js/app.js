@@ -210,9 +210,7 @@ function getLocalDateKey(date) {
 }
 
 function getUsernameForProfileKey(profileKey) {
-  return typeof profileKey === 'string' && profileKey
-    ? `@${profileKey.slice(0, 40)}`
-    : '';
+  return typeof profileKey === 'string' ? profileKey : '';
 }
 
 function getCheckinDurationSeconds(checkin) {
@@ -1267,7 +1265,7 @@ function renderCheckinsView() {
           <div class="flex items-start justify-between gap-3 mb-3">
             <div class="min-w-0">
               <p class="text-sm font-extrabold text-white">${escapeHtml(checkin.profileName || 'Treino concluído')}</p>
-              ${profileUsername ? `<p class="text-[11px] font-semibold text-brand">${escapeHtml(profileUsername)}</p>` : ''}
+              ${profileUsername ? `<p class="text-[11px] font-semibold text-brand">@${escapeHtml(profileUsername.replace(/^@/, ''))}</p>` : ''}
               <p class="text-[11px] text-slate-400">${escapeHtml(dateLabel)}</p>
             </div>
             <div class="flex shrink-0 items-center gap-2">
@@ -1663,9 +1661,12 @@ function importManualActivityJson() {
         : Number(exercise?.sets ?? exercise?.workingSets) || 0;
       return total + sets;
     }, 0);
-    const totalWorkingDone = imported.totalWorkingDone === undefined && exercises.length
-      ? exerciseSets
-      : Number(imported.totalWorkingDone ?? 0);
+    const hasImportedSetTotal = imported.totalWorkingDone !== undefined &&
+      imported.totalWorkingDone !== null &&
+      imported.totalWorkingDone !== '';
+    const totalWorkingDone = hasImportedSetTotal
+      ? Number(imported.totalWorkingDone)
+      : exercises.length ? exerciseSets : 0;
     const activityType = ACTIVITY_TYPES.some(type => type.id === imported.activityType)
       ? imported.activityType
       : exercises.length ? 'musculacao' : '';
@@ -5841,7 +5842,7 @@ function renderAccountProfileSetup() {
         <p class="text-sm text-slate-300">Sua conta terá um perfil próprio e dados de treino e dieta separados dos perfis de Bakkari e Raíssa.</p>
         <form onsubmit="assignAccountProfile(event)" class="space-y-4">
           <label for="account-profile-username" class="block text-xs font-bold text-slate-300">@username (fixo)</label>
-          <input id="account-profile-username" type="text" readonly value="${escapeAttr(getUsernameForProfileKey(authUser?.uid))}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-slate-400" />
+          <input id="account-profile-username" type="text" readonly value="@${escapeAttr(getUsernameForProfileKey(authUser?.uid))}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-slate-400" />
           <label for="account-profile-name" class="block text-xs font-bold text-slate-300">Nome de exibição</label>
           <input id="account-profile-name" type="text" required maxlength="40" value="${escapeAttr(authUser?.displayName || authUser?.email?.split('@')[0] || '')}" placeholder="Como quer aparecer no app?" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none focus:border-brand" />
           <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">Criar meu perfil</button>
@@ -5989,7 +5990,7 @@ function renderProfileSettingsView() {
       <p id="profile-avatar-error" role="alert" class="rounded-xl bg-rose-500/10 p-2 text-[11px] text-rose-300 ${profileAvatarError ? '' : 'hidden'}">${escapeHtml(profileAvatarError)}</p>
       <div>
         <label for="profile-username" class="mb-1 block text-xs font-bold text-slate-300">@username (fixo)</label>
-        <input id="profile-username" type="text" readonly value="${escapeAttr(accountUsername || getUsernameForProfileKey(accountProfileKey))}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-slate-400" />
+        <input id="profile-username" type="text" readonly value="@${escapeAttr((accountUsername || getUsernameForProfileKey(accountProfileKey)).replace(/^@/, ''))}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-slate-400" />
       </div>
       <div>
         <label for="profile-display-name" class="mb-1 block text-xs font-bold text-slate-300">Nome de exibição</label>
