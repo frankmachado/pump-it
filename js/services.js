@@ -291,6 +291,18 @@ export async function saveAccountUsername(firebaseUrl, user, username) {
   });
 }
 
+export function loadAccountProfileName(firebaseUrl, user) {
+  return firebaseUserRequest(firebaseUrl, user, 'profileName');
+}
+
+export async function saveAccountProfileName(firebaseUrl, user, profileName) {
+  await firebaseUserRequest(firebaseUrl, user, 'profileName', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(profileName)
+  });
+}
+
 export async function fetchPublicWorkoutCheckins(firebaseUrl, options = {}) {
   const root = getFirebaseDatabaseRoot(firebaseUrl);
   if (!root) throw new Error('URL do Realtime Database ausente.');

@@ -15,6 +15,10 @@
         "username": {
           ".write": "auth != null && auth.uid === $uid && (!data.exists() || (newData.exists() && newData.val() === data.val()))",
           ".validate": "newData.isString() && newData.val().length > 1 && newData.val().length <= 41"
+        },
+        "profileName": {
+          ".write": "auth != null && auth.uid === $uid",
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
         }
       }
     },

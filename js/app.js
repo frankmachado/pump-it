@@ -9,6 +9,8 @@ import {
   saveAccountProfile,
   loadAccountUsername,
   saveAccountUsername,
+  loadAccountProfileName,
+  saveAccountProfileName,
   watchFirebaseAuth,
   watchFirebaseAccountData,
   authenticateWithEmail,
@@ -209,7 +211,7 @@ function getLocalDateKey(date) {
 
 function getUsernameForProfileKey(profileKey) {
   return typeof profileKey === 'string' && profileKey
-    ? `@${profileKey}`
+    ? `@${profileKey.slice(0, 40)}`
     : '';
 }
 
@@ -674,14 +676,28 @@ async function handleAuthenticatedUser(user) {
     const profileKey = await loadAccountProfile(appConfig.firebaseUrl, user);
     authReady = true;
     if (profileKey === 'bakkari' || profileKey === 'raissa' || profileKey === user.uid) {
-      const savedUsername = await loadAccountUsername(appConfig.firebaseUrl, user);
+      const [savedUsername, savedProfileName] = await Promise.all([
+        loadAccountUsername(appConfig.firebaseUrl, user),
+        loadAccountProfileName(appConfig.firebaseUrl, user)
+      ]);
       accountUsername = typeof savedUsername === 'string' && savedUsername
         ? savedUsername
         : getUsernameForProfileKey(profileKey);
       if (!savedUsername) {
         await saveAccountUsername(appConfig.firebaseUrl, user, accountUsername);
       }
-      await loadAuthenticatedAccount(user, profileKey);
+      await loadAuthenticatedAccount(
+        user,
+        profileKey,
+        savedProfileName || user.displayName || user.email?.split('@')[0] || 'Meu perfil'
+      );
+      if (!savedProfileName) {
+        await saveAccountProfileName(
+          appConfig.firebaseUrl,
+          user,
+          appData.profiles[profileKey]?.name || 'Meu perfil'
+        );
+      }
     } else {
       accountProfileKey = null;
       accountUsername = '';
@@ -773,6 +789,7 @@ async function assignAccountProfile(event) {
     await saveAccountProfile(appConfig.firebaseUrl, authUser, profileKey);
     accountUsername = getUsernameForProfileKey(profileKey);
     await saveAccountUsername(appConfig.firebaseUrl, authUser, accountUsername);
+    await saveAccountProfileName(appConfig.firebaseUrl, authUser, profileName);
     await loadAuthenticatedAccount(authUser, profileKey, profileName);
   } catch (error) {
     authError = 'Não foi possível configurar seu perfil. Confira as regras do Realtime Database.';
@@ -1628,7 +1645,14 @@ function importManualActivityJson() {
   try {
     const raw = document.getElementById('manual-activity-json-input')?.value || '';
     const parsed = JSON.parse(raw);
-    const imported = Array.isArray(parsed) ? { exercises: parsed } : parsed;
+    const imported = Array.isArray(parsed)
+      ? parsed.some(workout => Array.isArray(workout?.exercises))
+        ? {
+            ...parsed[0],
+            exercises: parsed.flatMap(workout => Array.isArray(workout?.exercises) ? workout.exercises : [])
+          }
+        : { exercises: parsed }
+      : parsed;
     if (!imported || typeof imported !== 'object') {
       throw new Error('O JSON deve ser um objeto de check-in ou conter exercícios.');
     }
@@ -4294,12 +4318,86 @@ function openWorkoutJsonImportModal() {
     </select>
     <label for="workout-json-input" class="mb-1 mt-3 block text-xs font-bold text-slate-300">Conteúdo JSON</label>
     <textarea id="workout-json-input" rows="12" spellcheck="false" placeholder='{"workouts":[{"name":"Superior A","exercises":[{"name":"Supino reto","warmupSets":0,"workingSets":3,"repsRange":"8-12","warmupNotes":"Sem aquecimento","notes":"Controle a descida"}]}]}' class="w-full rounded-md border border-white/15 bg-surface-950 px-3 py-2 font-mono text-xs text-white outline-none"></textarea>
+    <details class="mt-4 rounded-xl border subtle-border bg-surface-950 p-3">
+      <summary class="cursor-pointer text-xs font-bold text-brand">Importar ficha por Imagem (IA)</summary>
+      <p class="mt-2 text-[10px] leading-relaxed text-slate-400">A chave fica salva neste dispositivo e é enviada diretamente à API Gemini ao processar as imagens.</p>
+      <label for="gemini-workout-api-key" class="mb-1 mt-3 block text-[10px] font-bold text-slate-300">Gemini API Key</label>
+      <input id="gemini-workout-api-key" type="password" autocomplete="off" value="${escapeAttr(appConfig.geminiApiKey || '')}" placeholder="Cole sua API Key" class="w-full rounded-md border border-white/15 bg-surface-900 px-3 py-2 text-xs text-white outline-none" />
+      <button type="button" onclick="saveGeminiWorkoutApiKey()" class="mt-2 w-full rounded-md bg-surface-850 py-2 text-[10px] font-bold text-slate-200">Salvar chave neste dispositivo</button>
+      <label for="workout-image-files" class="mt-3 block cursor-pointer rounded-md bg-surface-850 px-3 py-2.5 text-center text-[11px] font-bold text-brand">Selecionar uma ou mais imagens</label>
+      <input id="workout-image-files" type="file" accept="image/*" multiple onchange="handleWorkoutImageImport(event)" class="hidden" />
+      <p id="workout-image-import-status" role="status" class="mt-2 text-[10px] text-slate-400"></p>
+    </details>
     <p id="workout-json-error" role="alert" class="mt-2 hidden text-xs text-rose-300"></p>
     <div class="mt-3 space-y-2">
       <button type="button" onclick="importWorkoutJson()" class="w-full rounded-md bg-brand py-3 text-xs font-extrabold text-slate-950">Importar e salvar no perfil</button>
       <button type="button" onclick="closeModal()" class="w-full rounded-md bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
     </div>
   `);
+}
+
+function saveGeminiWorkoutApiKey() {
+  const key = document.getElementById('gemini-workout-api-key')?.value.trim() || '';
+  appConfig.geminiApiKey = key;
+  savePersistedState(appData, appConfig);
+  const status = document.getElementById('workout-image-import-status');
+  if (status) status.textContent = key ? 'Chave salva neste dispositivo.' : 'Chave removida deste dispositivo.';
+}
+
+async function handleWorkoutImageImport(event) {
+  const files = [...(event.currentTarget.files || [])];
+  if (!files.length) return;
+  const apiKey = document.getElementById('gemini-workout-api-key')?.value.trim() || appConfig.geminiApiKey;
+  const status = document.getElementById('workout-image-import-status');
+  const error = document.getElementById('workout-json-error');
+  const input = event.currentTarget;
+  try {
+    if (!apiKey) throw new Error('Informe e salve sua Gemini API Key antes de importar imagens.');
+    if (files.some(file => !file.type.startsWith('image/'))) {
+      throw new Error('Selecione somente arquivos de imagem.');
+    }
+    appConfig.geminiApiKey = apiKey;
+    savePersistedState(appData, appConfig);
+    if (status) status.textContent = `Analisando ${files.length} imagem(ns) com Gemini...`;
+    if (error) error.classList.add('hidden');
+    input.disabled = true;
+    const imageParts = await Promise.all(files.map(async file => {
+      const dataUrl = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error || new Error('Não foi possível ler uma imagem.'));
+        reader.readAsDataURL(file);
+      });
+      return {
+        inlineData: {
+          mimeType: file.type,
+          data: dataUrl.split(',')[1]
+        }
+      };
+    }));
+    const prompt = 'Extraia todos os blocos de treino e exercícios de todas as imagens. Responda somente com JSON válido, sem Markdown, no formato exato: [{"name":"Nome do Treino","exercises":[{"name":"Nome do Exercício","sets":3,"reps":"10","rest":120}]}]. Preserve nomes, séries, repetições e descanso lidos; use números para sets e rest (segundos), e strings para reps. Não invente exercícios.';
+    const response = await callGeminiApi(apiKey, {
+      contents: [{ parts: [{ text: prompt }, ...imageParts] }],
+      generationConfig: { responseMimeType: 'application/json' }
+    }, 2, 'gemini-2.5-flash');
+    const rawText = response?.candidates?.[0]?.content?.parts
+      ?.map(part => part.text || '')
+      .join('')
+      .trim();
+    const parsed = parseAiJson(rawText);
+    importWorkoutListFromJson(parsed);
+    document.getElementById('workout-json-input').value = JSON.stringify(parsed, null, 2);
+    if (status) status.textContent = 'JSON extraído. Revise o conteúdo e clique em “Importar e salvar no perfil”.';
+  } catch (importError) {
+    console.error('Erro ao importar ficha por imagem:', importError);
+    if (status) status.textContent = 'Falha ao extrair a ficha.';
+    if (error) {
+      error.textContent = importError.message || 'Não foi possível processar as imagens.';
+      error.classList.remove('hidden');
+    }
+  } finally {
+    input.disabled = false;
+  }
 }
 
 async function handleWorkoutJsonFile(event) {
@@ -4357,13 +4455,13 @@ function importWorkoutListFromJson(parsed) {
       if (!Number.isInteger(warmupSets) || warmupSets < 0 || warmupSets > 2) {
         throw new Error(`O aquecimento de "${exercise?.name || 'exercício'}" precisa ser 0, 1 ou 2.`);
       }
-      const workingSets = Number(exercise.workingSets);
+      const workingSets = Number(exercise.workingSets ?? exercise.sets);
       return {
         id: `ex_import_${createdAt}_${splitIndex}_${exerciseIndex}`,
         name: String(exercise.name || '').trim(),
         warmupSets,
         workingSets: Number.isInteger(workingSets) && workingSets >= 2 && workingSets <= 3 ? workingSets : 3,
-        repsRange: String(exercise.repsRange || '8-12 repetições'),
+        repsRange: String(exercise.repsRange || exercise.reps || '8-12 repetições'),
         region: String(exercise.region || ''),
         muscleGroups: Array.isArray(exercise.muscleGroups) ? [...exercise.muscleGroups] : [],
         rest: Number.isFinite(Number(exercise.restSeconds ?? exercise.rest)) &&
@@ -5742,6 +5840,8 @@ function renderAccountProfileSetup() {
         ${authError ? `<p role="alert" class="rounded-2xl bg-rose-500/10 border border-rose-500/30 p-3 text-xs text-rose-300">${escapeHtml(authError)}</p>` : ''}
         <p class="text-sm text-slate-300">Sua conta terá um perfil próprio e dados de treino e dieta separados dos perfis de Bakkari e Raíssa.</p>
         <form onsubmit="assignAccountProfile(event)" class="space-y-4">
+          <label for="account-profile-username" class="block text-xs font-bold text-slate-300">@username (fixo)</label>
+          <input id="account-profile-username" type="text" readonly value="${escapeAttr(getUsernameForProfileKey(authUser?.uid))}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-slate-400" />
           <label for="account-profile-name" class="block text-xs font-bold text-slate-300">Nome de exibição</label>
           <input id="account-profile-name" type="text" required maxlength="40" value="${escapeAttr(authUser?.displayName || authUser?.email?.split('@')[0] || '')}" placeholder="Como quer aparecer no app?" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none focus:border-brand" />
           <button type="submit" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-sm">Criar meu perfil</button>
@@ -5831,6 +5931,13 @@ async function saveProfileSettings(event) {
     return;
   }
 
+  try {
+    await saveAccountProfileName(appConfig.firebaseUrl, authUser, name);
+  } catch (error) {
+    console.error('Erro ao salvar o nome de exibição no Firebase:', error);
+    showToast('Não foi possível salvar o nome de exibição no perfil Firebase.', 'error');
+    return;
+  }
   profile.name = name;
   profile.bio = bio;
   if (pendingProfileAvatarDataUrl !== null) {
@@ -5880,6 +5987,10 @@ function renderProfileSettingsView() {
         </div>
       </div>
       <p id="profile-avatar-error" role="alert" class="rounded-xl bg-rose-500/10 p-2 text-[11px] text-rose-300 ${profileAvatarError ? '' : 'hidden'}">${escapeHtml(profileAvatarError)}</p>
+      <div>
+        <label for="profile-username" class="mb-1 block text-xs font-bold text-slate-300">@username (fixo)</label>
+        <input id="profile-username" type="text" readonly value="${escapeAttr(accountUsername || getUsernameForProfileKey(accountProfileKey))}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-slate-400" />
+      </div>
       <div>
         <label for="profile-display-name" class="mb-1 block text-xs font-bold text-slate-300">Nome de exibição</label>
         <input id="profile-display-name" type="text" required maxlength="40" value="${escapeAttr(profile.name || '')}" class="w-full rounded-2xl border border-white/10 bg-surface-950 px-4 py-3 text-sm text-white outline-none focus:border-brand" />
@@ -6091,6 +6202,8 @@ Object.assign(window, {
   deleteExercise,
   openWorkoutJsonImportModal,
   handleWorkoutJsonFile,
+  saveGeminiWorkoutApiKey,
+  handleWorkoutImageImport,
   importWorkoutJson,
   updateWorkoutSplitScheduleDay,
   toggleWorkoutAiReference,
@@ -6110,6 +6223,8 @@ Object.assign(window, {
   openManualActivityCheckin,
   openManualActivityToday,
   toggleManualActivityType,
+  handleManualActivityJsonFile,
+  importManualActivityJson,
   saveManualActivityCheckin,
   cancelManualActivityCheckin,
   confirmDeleteCheckin,
