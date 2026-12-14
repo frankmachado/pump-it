@@ -2526,7 +2526,7 @@ function startWorkoutSession() {
     (activeSession?.startedAt ? getLocalDateKey(new Date(activeSession.startedAt)) : null);
   if (activeSession && activeSessionDate !== todayKey) {
     showToast('Sessão anterior arquivada. Pronto para iniciar o treino de hoje.', 'error');
-    return;
+  // return; (trava removida)
   }
   ensureActiveSession(split);
   saveData(true);
