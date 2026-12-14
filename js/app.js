@@ -27,11 +27,16 @@ import {
 } from './services.js';
 
 let { config: appConfig, data: appData } = loadPersistedState();
+appConfig.geminiApiKey = appData.profiles[appConfig.activeProfile]?.geminiApiKey || appConfig.geminiApiKey || '';
+appConfig.syncGeminiApiKey = Boolean(appData.profiles[appConfig.activeProfile]?.geminiApiKey || appConfig.syncGeminiApiKey);
 const legacyLocalData = JSON.parse(JSON.stringify(appData));
 let currentTab = 'treinar';
 let selectedChartExercise = '';
 let authUser = null;
 let authReady = false;
+let offlineMode = false;
+let offlineLoginVisible = false;
+let authFallbackTimeoutId = null;
 let accountProfileKey = null;
 let accountUsername = '';
 let authMode = 'signin';
@@ -570,6 +575,16 @@ let localDataRevision = 0;
 let cloudSyncIntervalId = null;
 let cloudPushDebounceId = null;
 let cloudBaseData = null;
+const lastActionTimestamps = new Map();
+let workoutFinishInProgress = false;
+
+function isRapidRepeat(actionKey, delay = 350) {
+  const now = Date.now();
+  const lastActionAt = lastActionTimestamps.get(actionKey) || 0;
+  if (now - lastActionAt < delay) return true;
+  lastActionTimestamps.set(actionKey, now);
+  return false;
+}
 
 function createAccountProfile(name = 'Meu perfil') {
   const profile = JSON.parse(JSON.stringify(DEFAULT_DATA.profiles.raissa));
@@ -603,6 +618,14 @@ function getAccountData(source, profileKey = accountProfileKey, profileName = 'M
   return data;
 }
 
+function getCloudAccountData() {
+  const data = getAccountData(appData);
+  if (!appConfig.syncGeminiApiKey && accountProfileKey) {
+    delete data.profiles[accountProfileKey]?.geminiApiKey;
+  }
+  return data;
+}
+
 function hasUsefulProfileData(source, profileKey) {
   const profile = source?.profiles?.[profileKey];
   const defaultProfile = DEFAULT_DATA.profiles[profileKey] || createAccountProfile();
@@ -630,38 +653,86 @@ function isFirebaseConfigured() {
   );
 }
 
-async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu perfil') {
+function withTimeout(promise, timeoutMs = 4000) {
+  return new Promise((resolve, reject) => {
+    const timeoutId = setTimeout(() => reject(new Error('A sincronização excedeu o tempo limite.')), timeoutMs);
+    Promise.resolve(promise).then(
+      value => {
+        clearTimeout(timeoutId);
+        resolve(value);
+      },
+      error => {
+        clearTimeout(timeoutId);
+        reject(error);
+      }
+    );
+  });
+}
+
+async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu perfil', localRevisionAtAuth = localDataRevision) {
+  const localProfileKey = appConfig.activeProfile;
+  const localGeminiApiKey = appData.profiles[localProfileKey]?.geminiApiKey || appConfig.geminiApiKey;
+  const preserveLocalChanges = localRevisionAtAuth !== localDataRevision && localProfileKey === profileKey;
+  let shouldPushLocalChanges = preserveLocalChanges;
   accountProfileKey = profileKey;
   accountUsername = accountUsername || getUsernameForProfileKey(profileKey);
   appConfig.activeProfile = profileKey;
   pendingProfileAvatarDataUrl = null;
   profileAvatarError = '';
   profileAvatarCompressing = false;
-  const cloudData = await syncPullFirebase(appConfig.firebaseUrl, user);
+  const cloudData = await withTimeout(syncPullFirebase(appConfig.firebaseUrl, user));
   if (cloudData && Array.isArray(cloudData.sharedSplits) && cloudData.profiles) {
-    appData = getAccountData(cloudData, profileKey, profileName);
     cloudBaseData = getAccountData(cloudData, profileKey, profileName);
+    if (!preserveLocalChanges) {
+      appData = getAccountData(cloudData, profileKey, profileName);
+      if (!appData.profiles[profileKey]?.geminiApiKey && localGeminiApiKey && localProfileKey === profileKey) {
+        if (appConfig.syncGeminiApiKey) {
+          appData.profiles[profileKey].geminiApiKey = localGeminiApiKey;
+          shouldPushLocalChanges = true;
+          cloudPushRequired = true;
+        }
+      }
+    } else {
+      hasUnpushedLocalChanges = true;
+      cloudPushRequired = true;
+    }
   } else {
     const isLegacyProfile = profileKey === 'bakkari' || profileKey === 'raissa';
     let source = isLegacyProfile && hasUsefulProfileData(legacyLocalData, profileKey) ? legacyLocalData : null;
     let migrationWarning = '';
     if (isLegacyProfile) {
       try {
-        const legacyCloudData = await syncPullLegacyFirebase(appConfig.firebaseUrl, user);
+        const legacyCloudData = await withTimeout(syncPullLegacyFirebase(appConfig.firebaseUrl, user));
         if (!source && legacyCloudData?.profiles) source = legacyCloudData;
       } catch (error) {
         console.warn('Não foi possível migrar dados antigos do Firebase:', error);
         if (!source) migrationWarning = 'Não foi possível importar os dados antigos. Exporte o backup antes de prosseguir ou use Importar Backup nas Configurações.';
       }
     }
-    appData = getAccountData(source || DEFAULT_DATA, profileKey, profileName);
-    const syncedData = await syncPushFirebase(getAccountData(appData), appConfig, user);
+    if (!preserveLocalChanges) appData = getAccountData(source || DEFAULT_DATA, profileKey, profileName);
+    if (
+      appConfig.syncGeminiApiKey &&
+      localGeminiApiKey &&
+      localProfileKey === profileKey &&
+      !appData.profiles[profileKey]?.geminiApiKey
+    ) {
+      appData.profiles[profileKey].geminiApiKey = localGeminiApiKey;
+      shouldPushLocalChanges = true;
+      cloudPushRequired = true;
+    }
+    const syncedData = await withTimeout(syncPushFirebase(getCloudAccountData(), appConfig, user));
     cloudBaseData = getAccountData(syncedData, profileKey, profileName);
     if (migrationWarning) showToast(migrationWarning, 'error');
   }
-  hasUnpushedLocalChanges = false;
-  cloudPushRequired = false;
+  hasUnpushedLocalChanges = shouldPushLocalChanges;
+  if (!shouldPushLocalChanges) cloudPushRequired = false;
+  appConfig.geminiApiKey = appData.profiles[profileKey]?.geminiApiKey ||
+    (localProfileKey === profileKey ? localGeminiApiKey : '');
+  if (appData.profiles[profileKey]?.geminiApiKey) appConfig.syncGeminiApiKey = true;
   savePersistedState(appData, appConfig);
+  offlineMode = false;
+  offlineLoginVisible = false;
+  setSyncStatus('online', 'Nuvem Ativa');
   renderApp();
   startAccountDataListener(user);
   await pullFromFirebase(true);
@@ -670,9 +741,15 @@ async function loadAuthenticatedAccount(user, profileKey, profileName = 'Meu per
 async function handleAuthenticatedUser(user) {
   authUser = user;
   authError = '';
+  authReady = true;
+  offlineMode = true;
+  offlineLoginVisible = false;
+  setSyncStatus('syncing', 'Modo Local');
+  renderApp();
+  const localRevisionAtAuth = localDataRevision;
   let storedProfileKey = null;
   try {
-    storedProfileKey = await loadAccountProfile(appConfig.firebaseUrl, user);
+    storedProfileKey = await withTimeout(loadAccountProfile(appConfig.firebaseUrl, user));
   } catch (error) {
     console.warn('Não foi possível ler o profileKey; usando o UID da conta:', error);
   }
@@ -684,7 +761,7 @@ async function handleAuthenticatedUser(user) {
 
   if (!hasStoredProfileKey) {
     try {
-      await saveAccountProfile(appConfig.firebaseUrl, user, profileKey);
+      await withTimeout(saveAccountProfile(appConfig.firebaseUrl, user, profileKey));
     } catch (error) {
       console.warn('Não foi possível persistir o profileKey:', error);
       showToast('Perfil carregado; o identificador não foi sincronizado com o Firebase.', 'error');
@@ -692,29 +769,31 @@ async function handleAuthenticatedUser(user) {
   }
 
   try {
-    const savedUsername = await loadAccountUsername(appConfig.firebaseUrl, user);
+    const savedUsername = await withTimeout(loadAccountUsername(appConfig.firebaseUrl, user));
     if (typeof savedUsername === 'string' && savedUsername) accountUsername = savedUsername;
-    else await saveAccountUsername(appConfig.firebaseUrl, user, accountUsername);
+    else await withTimeout(saveAccountUsername(appConfig.firebaseUrl, user, accountUsername));
   } catch (error) {
     console.warn('Não foi possível sincronizar o @username; usando o identificador fixo:', error);
     showToast('Perfil carregado; o @username não foi sincronizado com o Firebase.', 'error');
   }
 
-  authReady = true;
   try {
     await loadAuthenticatedAccount(
       user,
       profileKey,
-      user.displayName || user.email?.split('@')[0] || 'Meu perfil'
+      user.displayName || user.email?.split('@')[0] || 'Meu perfil',
+      localRevisionAtAuth
     );
   } catch (error) {
     console.error('Erro ao carregar dados da conta:', error);
-    showToast('Não foi possível sincronizar os dados da conta. Tente novamente quando a conexão estiver disponível.', 'error');
+    offlineMode = true;
+    setSyncStatus('error', 'Modo Local');
     renderApp();
   }
 }
 
-function startFirebaseAuthListener() {
+function startFirebaseAuthListener(keepLocalMode = false) {
+  if (authFallbackTimeoutId) clearTimeout(authFallbackTimeoutId);
   if (stopWatchingAccountData) stopWatchingAccountData();
   stopWatchingAccountData = null;
   if (cloudPushDebounceId) clearTimeout(cloudPushDebounceId);
@@ -722,6 +801,8 @@ function startFirebaseAuthListener() {
   if (stopWatchingAuth) stopWatchingAuth();
   stopWatchingAuth = null;
   authUser = null;
+  offlineMode = keepLocalMode;
+  offlineLoginVisible = false;
   accountProfileKey = null;
   accountUsername = '';
   cloudBaseData = null;
@@ -730,16 +811,31 @@ function startFirebaseAuthListener() {
   cloudPushPending = false;
   if (!isFirebaseConfigured()) {
     authReady = true;
-    setSyncStatus('local', 'Faça login para sincronizar');
+    offlineMode = true;
+    setSyncStatus('local', 'Modo Local');
     renderApp();
     return;
   }
 
-  authReady = false;
+  authReady = keepLocalMode;
   authError = '';
+  if (keepLocalMode) setSyncStatus('syncing', 'Modo Local');
   renderApp();
+  authFallbackTimeoutId = setTimeout(() => {
+    authFallbackTimeoutId = null;
+    if (authReady) {
+      if (offlineMode) setSyncStatus('error', 'Modo Local');
+      return;
+    }
+    authReady = true;
+    offlineMode = true;
+    setSyncStatus('error', 'Modo Local');
+    renderApp();
+  }, 4000);
   try {
     stopWatchingAuth = watchFirebaseAuth(appConfig, user => {
+      if (authFallbackTimeoutId) clearTimeout(authFallbackTimeoutId);
+      authFallbackTimeoutId = null;
       if (user) {
         handleAuthenticatedUser(user);
       } else {
@@ -749,6 +845,8 @@ function startFirebaseAuthListener() {
         cloudPushDebounceId = null;
         const wasAuthenticated = Boolean(authUser);
         authUser = null;
+        offlineMode = true;
+        offlineLoginVisible = false;
         accountProfileKey = null;
         accountUsername = '';
         cloudBaseData = null;
@@ -756,7 +854,7 @@ function startFirebaseAuthListener() {
         cloudPushRequired = false;
         cloudPushPending = false;
         authReady = true;
-        setSyncStatus('local', 'Faça login para sincronizar');
+        setSyncStatus('local', 'Modo Local');
         if (wasAuthenticated) {
           appData = JSON.parse(JSON.stringify(DEFAULT_DATA));
           savePersistedState(appData, appConfig);
@@ -764,14 +862,22 @@ function startFirebaseAuthListener() {
         renderApp();
       }
     }, error => {
+      if (authFallbackTimeoutId) clearTimeout(authFallbackTimeoutId);
+      authFallbackTimeoutId = null;
       authReady = true;
-      authError = 'Falha ao verificar a sessão do Firebase. Revise as configurações.';
+      offlineMode = true;
+      authError = '';
       console.error('Erro de autenticação Firebase:', error);
+      setSyncStatus('error', 'Modo Local');
       renderApp();
     });
   } catch (error) {
+    if (authFallbackTimeoutId) clearTimeout(authFallbackTimeoutId);
+    authFallbackTimeoutId = null;
     authReady = true;
-    authError = error.message || 'Configuração Firebase inválida.';
+    offlineMode = true;
+    authError = '';
+    setSyncStatus('error', 'Modo Local');
     renderApp();
   }
 }
@@ -851,6 +957,25 @@ function setAuthMode(mode) {
   renderApp();
 }
 
+function retryFirebaseSync() {
+  if (!isFirebaseConfigured()) {
+    offlineLoginVisible = true;
+    renderApp();
+    return;
+  }
+  startFirebaseAuthListener(true);
+}
+
+function showOfflineLogin() {
+  offlineLoginVisible = true;
+  renderApp();
+}
+
+function returnToOfflineMode() {
+  offlineLoginVisible = false;
+  renderApp();
+}
+
 /* ==================== PERSISTENCE & SYNC ==================== */
 async function saveData(triggerCloud = true) {
   localDataRevision += 1;
@@ -925,7 +1050,7 @@ async function pushToFirebase(silent = false) {
   try {
     setSyncStatus('syncing', 'Sincronizando...');
     const cloudData = await syncPushFirebase(
-      getAccountData(appData),
+      getCloudAccountData(),
       appConfig,
       authUser,
       cloudBaseData
@@ -986,7 +1111,7 @@ async function pullFromFirebase(silent = false) {
       if (revisionAtStart === localDataRevision) hasUnpushedLocalChanges = false;
     } else if (!cloudData) {
       const syncedData = await syncPushFirebase(
-        getAccountData(appData),
+        getCloudAccountData(),
         appConfig,
         authUser,
         cloudBaseData
@@ -1086,6 +1211,7 @@ function switchProfile(profileKey) {
   if (accountProfileKey && profileKey !== accountProfileKey) return;
   if (appConfig.activeProfile === profileKey) return;
   appConfig.activeProfile = profileKey;
+  appConfig.geminiApiKey = appData.profiles[profileKey]?.geminiApiKey || '';
   appConfig.activeExerciseIndex = 0;
   lastPhotoAnalysis = null;
   lastPhotoPreview = null;
@@ -2028,12 +2154,13 @@ function updateHeaderAndNavUI() {
   const profileSwitcher = document.getElementById('profile-switcher');
   const headerIdentity = document.getElementById('header-profile-identity');
   const profile = getProfile();
+  const displayedProfileKey = accountProfileKey || (offlineMode ? appConfig.activeProfile : null);
   const profileUsername = accountUsername || getUsernameForProfileKey(accountProfileKey);
   const formattedUsername = profileUsername.startsWith('@') ? profileUsername : `@${profileUsername}`;
   if (profileSwitcher) {
     profileSwitcher.classList.toggle(
       'hidden',
-      !authUser || !['bakkari', 'raissa'].includes(accountProfileKey)
+      !['bakkari', 'raissa'].includes(displayedProfileKey)
     );
   }
   if (headerIdentity) {
@@ -2043,9 +2170,9 @@ function updateHeaderAndNavUI() {
     if (usernameElement) usernameElement.textContent = formattedUsername;
     headerIdentity.classList.toggle(
       'hidden',
-      !authUser || ['bakkari', 'raissa'].includes(accountProfileKey)
+      !authUser || ['bakkari', 'raissa'].includes(displayedProfileKey)
     );
-    headerIdentity.classList.toggle('flex', Boolean(authUser && !['bakkari', 'raissa'].includes(accountProfileKey)));
+    headerIdentity.classList.toggle('flex', Boolean(authUser && !['bakkari', 'raissa'].includes(displayedProfileKey)));
   }
 
   if (btnB && btnR) {
@@ -2055,9 +2182,9 @@ function updateHeaderAndNavUI() {
     btnR.className = `px-4 py-1.5 rounded-full text-xs font-extrabold transition-all min-h-[34px] flex items-center gap-1.5 ${
       !isBakkari ? 'bg-brand text-slate-950 shadow-md shadow-emerald-500/20' : 'text-slate-400 hover:text-white'
     }`;
-    btnB.classList.toggle('hidden', accountProfileKey !== 'bakkari');
-    btnR.classList.toggle('hidden', accountProfileKey !== 'raissa');
-    const activeProfileButton = accountProfileKey === 'bakkari' ? btnB : btnR;
+    btnB.classList.toggle('hidden', displayedProfileKey !== 'bakkari');
+    btnR.classList.toggle('hidden', displayedProfileKey !== 'raissa');
+    const activeProfileButton = displayedProfileKey === 'bakkari' ? btnB : btnR;
     if (activeProfileButton && authUser) {
       activeProfileButton.innerHTML = `${profile.avatarDataUrl ? `<img src="${escapeAttr(profile.avatarDataUrl)}" alt="" class="h-5 w-5 rounded-full object-cover" />` : ''}<span class="max-w-[72px] truncate">${escapeHtml(profile.name)}</span><span class="text-[9px] opacity-75">${escapeHtml(formattedUsername)}</span>`;
     }
@@ -2103,8 +2230,12 @@ function formatSeconds(sec) {
 }
 
 function startRestTimer(seconds, exerciseName = 'Descanso') {
+  const requestedSeconds = Number(seconds);
+  if (Number.isFinite(requestedSeconds) && requestedSeconds <= 0) return;
   stopTimer(true);
-  const total = Math.max(10, Number(seconds) || appConfig.defaultRestSeconds || 120);
+  const total = Math.max(10, Number.isFinite(requestedSeconds) && requestedSeconds > 0
+    ? requestedSeconds
+    : appConfig.defaultRestSeconds || 120);
   timerState = { active: true, paused: false, remaining: total, total, exerciseName, intervalId: null };
 
   const wrapper = document.getElementById('floating-timer');
@@ -2157,6 +2288,7 @@ function updateTimerDisplay() {
 
 function adjustTimer(delta) {
   if (!timerState.active) return;
+  if (isRapidRepeat(`timer-adjust-${delta}`)) return;
   timerState.remaining = Math.max(5, timerState.remaining + delta);
   if (timerState.remaining > timerState.total) timerState.total = timerState.remaining;
   updateTimerDisplay();
@@ -2164,8 +2296,14 @@ function adjustTimer(delta) {
 
 function toggleTimerPause() {
   if (!timerState.active) return;
+  if (isRapidRepeat('timer-pause')) return;
   timerState.paused = !timerState.paused;
   updateTimerDisplay();
+}
+
+function stopTimerFromControl() {
+  if (isRapidRepeat('timer-stop')) return;
+  stopTimer();
 }
 
 function stopTimer(keepVisible = false) {
@@ -2302,6 +2440,14 @@ function createExerciseSessionState(profile, split, exercise, ref) {
   };
 }
 
+function getExerciseRestSeconds(exercise, type) {
+  const hasConfiguredRest = exercise.rest !== undefined && exercise.rest !== null;
+  const defaultRest = type === 'warmups' ? 60 : (appConfig.defaultRestSeconds || 120);
+  const configuredRest = hasConfiguredRest ? Number(exercise.rest) : defaultRest;
+  const restSeconds = Number.isFinite(configuredRest) ? Math.max(0, configuredRest) : defaultRest;
+  return type === 'warmups' ? Math.min(60, restSeconds) : restSeconds;
+}
+
 function ensureActiveSession(split) {
   const profile = getProfile();
   if (profile.activeSession && profile.activeSession.splitId === split.id) {
@@ -2354,7 +2500,7 @@ function updateSetField(exId, type, idx, field, rawVal) {
   }
   const session = ensureActiveSession(split);
   const list = session.exercises[exId]?.[type];
-  if (!list || !list[idx] || list[idx].done) return;
+  if (!list || !list[idx]) return;
 
   const num = parseFloat(rawVal);
   list[idx][field] = isNaN(num) ? 0 : Math.max(0, num);
@@ -2368,6 +2514,7 @@ function updateSetField(exId, type, idx, field, rawVal) {
 }
 
 function toggleSetDone(exId, type, idx) {
+  if (isRapidRepeat(`set-${exId}-${type}-${idx}`)) return;
   const split = getSelectedSplit();
   if (!split) return;
   const activeSession = getProfile().activeSession;
@@ -2381,20 +2528,15 @@ function toggleSetDone(exId, type, idx) {
   const list = session.exercises[exId]?.[type];
   if (!list || !list[idx]) return;
 
-  if (list[idx].done) {
-    showToast('Série concluída e travada.', 'info');
-    return;
-  }
-
-  list[idx].done = true;
+  list[idx].done = !list[idx].done;
   const ex = split.exercises.find(e => e.id === exId);
-  if (ex) {
+  if (ex && list[idx].done) {
     const profile = getProfile();
     if (type === 'workings') {
       profile.refs[ex.name] = { weight: list[idx].weight, reps: list[idx].reps };
     }
-    const restSeconds = type === 'warmups' ? Math.min(60, ex.rest || 60) : (ex.rest || appConfig.defaultRestSeconds || 120);
-    startRestTimer(restSeconds, `${ex.name} • ${list[idx].label}`);
+    const restSeconds = getExerciseRestSeconds(ex, type);
+    if (restSeconds > 0) startRestTimer(restSeconds, `${ex.name} • ${list[idx].label}`);
   }
 
   saveData(true);
@@ -2402,6 +2544,7 @@ function toggleSetDone(exId, type, idx) {
 }
 
 function finishWorkoutSession() {
+  if (isRapidRepeat('finish-workout', 700)) return;
   const split = getSelectedSplit();
   const profile = getProfile();
   if (!split || !profile.activeSession) return;
@@ -3665,6 +3808,10 @@ function renderTreinarView() {
 
   const hasActiveSession = profile.activeSession && profile.activeSession.splitId === split.id;
   const session = hasActiveSession ? profile.activeSession : null;
+  const todayKey = getLocalDateKey(new Date());
+  const completedToday = (profile.workoutHistory || []).some(workout =>
+    workout.splitId === split?.id && workout.date === todayKey
+  );
   const totalEx = split.exercises.length;
   const safeIdx = totalEx > 0 ? Math.min(appConfig.activeExerciseIndex || 0, totalEx - 1) : 0;
   appConfig.activeExerciseIndex = safeIdx;
@@ -3729,7 +3876,6 @@ function renderTreinarView() {
                 type="number"
                 step="0.5"
                 value="${setObj.weight}"
-                ${locked ? 'disabled' : ''}
                 onchange="updateSetField('${ex.id}', '${type}', ${idx}, 'weight', this.value)"
                 class="w-full bg-transparent text-xs font-black text-white outline-none disabled:text-slate-400"
               />
@@ -3742,7 +3888,6 @@ function renderTreinarView() {
             <input
               type="number"
               value="${setObj.reps}"
-              ${locked ? 'disabled' : ''}
               onchange="updateSetField('${ex.id}', '${type}', ${idx}, 'reps', this.value)"
               class="w-full bg-transparent text-xs font-black text-white outline-none disabled:text-slate-400"
             />
@@ -3752,7 +3897,7 @@ function renderTreinarView() {
           <button
             type="button"
             onclick="toggleSetDone('${ex.id}', '${type}', ${idx})"
-            ${locked ? 'disabled' : ''}
+            aria-pressed="${locked}"
             class="w-10 h-9 rounded-xl flex items-center justify-center font-black text-xs transition-all shrink-0 ${
               locked
                 ? 'bg-brand text-slate-950 cursor-not-allowed'
@@ -3802,8 +3947,8 @@ function renderTreinarView() {
         </div>
 
         <div class="flex items-center justify-between gap-2 mt-4 pt-3 border-t subtle-border">
-          <button type="button" onclick="startRestTimer(${ex.rest || appConfig.defaultRestSeconds || 120}, '${escapeAttr(ex.name)}')" class="px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-brand text-xs font-bold">
-            ⏱ Descanso (${ex.rest || appConfig.defaultRestSeconds || 120}s)
+          <button type="button" onclick="startRestTimer(${getExerciseRestSeconds(ex, 'workings')}, '${escapeAttr(ex.name)}')" class="px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-brand text-xs font-bold">
+            ⏱ Descanso (${getExerciseRestSeconds(ex, 'workings')}s)
           </button>
 
           <div class="flex items-center gap-1.5">
@@ -3828,6 +3973,7 @@ function renderTreinarView() {
       <div>
         <span class="text-[11px] font-bold uppercase tracking-wider text-brand">Perfil: ${profile.name} ${split.owner && split.owner !== 'shared' ? '• Ficha Individual' : ''}</span>
         <h2 class="font-display text-2xl font-black text-white leading-tight">${escapeHtml(split.name)}</h2>
+        ${completedToday ? '<p class="mt-1 text-[11px] font-bold text-brand">✓ Treino de hoje concluído</p>' : ''}
       </div>
 
       ${totalEx > 0 ? `
@@ -3875,7 +4021,7 @@ function openSplitFormModal(splitId = null) {
       <div>
         <label class="block text-xs font-bold text-slate-300 mb-1">Visibilidade da Ficha</label>
         <select id="split-form-owner" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs font-bold text-white outline-none">
-          <option value="shared" ${currentOwner === 'shared' ? 'selected' : ''}>Compartilhada (Bakkari & Raíssa)</option>
+          <option value="shared" ${currentOwner === 'shared' ? 'selected' : ''}>Compartilhada</option>
           <option value="${appConfig.activeProfile}" ${currentOwner === appConfig.activeProfile ? 'selected' : ''}>Somente ${profile.name}</option>
         </select>
       </div>
@@ -4048,7 +4194,7 @@ function openExerciseFormModal(splitId, exId = null) {
         </div>
         <div>
           <label class="block text-[11px] font-bold text-slate-300 mb-1">Descanso (s)</label>
-          <input type="number" id="ex-form-rest" min="15" max="300" step="5" value="${ex ? ex.rest || appConfig.defaultRestSeconds || 120 : appConfig.defaultRestSeconds || 120}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
+          <input type="number" id="ex-form-rest" min="0" max="300" step="5" value="${ex ? (ex.rest ?? appConfig.defaultRestSeconds ?? 120) : (appConfig.defaultRestSeconds || 120)}" class="w-full bg-surface-950 border border-white/10 rounded-2xl px-3 py-2 text-xs font-bold text-white outline-none" />
         </div>
       </div>
 
@@ -4087,13 +4233,16 @@ function saveExerciseForm(event, splitId, exId) {
     return;
   }
   if (!Array.isArray(split.exercises)) split.exercises = [];
+  const parsedRest = parseInt(document.getElementById('ex-form-rest').value, 10);
 
   const payload = {
     id: exId || `ex_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
     name: document.getElementById('ex-form-name').value.trim(),
     warmupSets: normalizeWarmupSets(document.getElementById('ex-form-warmup').value),
     workingSets: Math.max(1, parseInt(document.getElementById('ex-form-working').value, 10) || 3),
-    rest: Math.max(15, parseInt(document.getElementById('ex-form-rest').value, 10) || appConfig.defaultRestSeconds || 120),
+    rest: Number.isFinite(parsedRest)
+      ? Math.max(0, Math.min(300, parsedRest))
+      : (appConfig.defaultRestSeconds || 120),
     repsRange: document.getElementById('ex-form-reps').value.trim() || '6-10 repetições',
     videoUrl: document.getElementById('ex-form-video').value.trim(),
     notes: document.getElementById('ex-form-notes').value.trim(),
@@ -4313,10 +4462,14 @@ function openWorkoutJsonImportModal() {
     <textarea id="workout-json-input" rows="12" spellcheck="false" placeholder='{"workouts":[{"name":"Superior A","exercises":[{"name":"Supino reto","warmupSets":0,"workingSets":3,"repsRange":"8-12","warmupNotes":"Sem aquecimento","notes":"Controle a descida"}]}]}' class="w-full rounded-md border border-white/15 bg-surface-950 px-3 py-2 font-mono text-xs text-white outline-none"></textarea>
     <details class="mt-4 rounded-xl border subtle-border bg-surface-950 p-3">
       <summary class="cursor-pointer text-xs font-bold text-brand">Importar ficha por Imagem (IA)</summary>
-      <p class="mt-2 text-[10px] leading-relaxed text-slate-400">A chave fica salva neste dispositivo e é enviada diretamente à API Gemini ao processar as imagens.</p>
+      <p class="mt-2 text-[10px] leading-relaxed text-slate-400">A chave é salva neste dispositivo e, quando conectado, no perfil privado do Firebase.</p>
       <label for="gemini-workout-api-key" class="mb-1 mt-3 block text-[10px] font-bold text-slate-300">Gemini API Key</label>
-      <input id="gemini-workout-api-key" type="password" autocomplete="off" value="${escapeAttr(appConfig.geminiApiKey || '')}" placeholder="Cole sua API Key" class="w-full rounded-md border border-white/15 bg-surface-900 px-3 py-2 text-xs text-white outline-none" />
-      <button type="button" onclick="saveGeminiWorkoutApiKey()" class="mt-2 w-full rounded-md bg-surface-850 py-2 text-[10px] font-bold text-slate-200">Salvar chave neste dispositivo</button>
+      <input id="gemini-workout-api-key" type="password" autocomplete="off" value="${escapeAttr(getGeminiApiKey())}" placeholder="Cole sua API Key" class="w-full rounded-md border border-white/15 bg-surface-900 px-3 py-2 text-xs text-white outline-none" />
+      <label class="mt-2 flex items-center gap-2 text-[10px] text-slate-300">
+        <input id="gemini-workout-api-key-sync" type="checkbox" ${appConfig.syncGeminiApiKey || getProfile().geminiApiKey ? 'checked' : ''} />
+        Sincronizar chave no perfil privado do Firebase
+      </label>
+      <button type="button" onclick="saveGeminiWorkoutApiKey()" class="mt-2 w-full rounded-md bg-surface-850 py-2 text-[10px] font-bold text-slate-200">Salvar chave</button>
       <label for="workout-image-files" class="mt-3 block cursor-pointer rounded-md bg-surface-850 px-3 py-2.5 text-center text-[11px] font-bold text-brand">Selecionar uma ou mais imagens</label>
       <input id="workout-image-files" type="file" accept="image/*" multiple onchange="handleWorkoutImageImport(event)" class="hidden" />
       <p id="workout-image-import-status" role="status" class="mt-2 text-[10px] text-slate-400"></p>
@@ -4329,18 +4482,64 @@ function openWorkoutJsonImportModal() {
   `);
 }
 
-function saveGeminiWorkoutApiKey() {
-  const key = document.getElementById('gemini-workout-api-key')?.value.trim() || '';
+function getGeminiApiKey() {
+  return getProfile().geminiApiKey || appConfig.geminiApiKey || '';
+}
+
+function renderGeminiApiKeySettings(inputId) {
+  return `
+    <div class="glass-card rounded-3xl p-4 mb-4">
+      <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Chave API Gemini</h3>
+      <p class="mt-1 text-[11px] text-slate-400">Salva localmente e sincronizada somente na área privada da sua conta Firebase, quando conectada.</p>
+      <label for="${inputId}" class="mb-1 mt-3 block text-xs font-bold text-slate-300">Gemini API Key</label>
+      <input id="${inputId}" type="password" autocomplete="off" value="${escapeAttr(getGeminiApiKey())}" placeholder="Cole sua API Key" class="w-full rounded-md border border-white/15 bg-surface-950 px-3 py-2 text-xs text-white outline-none" />
+      <label class="mt-2 flex items-center gap-2 text-[11px] text-slate-300">
+        <input id="${inputId}-sync" type="checkbox" ${appConfig.syncGeminiApiKey || getProfile().geminiApiKey ? 'checked' : ''} />
+        Sincronizar no perfil privado do Firebase
+      </label>
+      <button type="button" onclick="saveGeminiApiKey('${inputId}')" class="mt-2 w-full rounded-md bg-surface-850 py-2.5 text-xs font-bold text-slate-200">Salvar chave</button>
+    </div>
+  `;
+}
+
+function saveGeminiApiKey(inputId) {
+  const key = document.getElementById(inputId)?.value.trim() || '';
+  const shouldSync = document.getElementById(`${inputId}-sync`)?.checked || false;
   appConfig.geminiApiKey = key;
-  savePersistedState(appData, appConfig);
+  appConfig.syncGeminiApiKey = shouldSync;
+  if (shouldSync && key) getProfile().geminiApiKey = key;
+  else delete getProfile().geminiApiKey;
+  void saveData(true);
+  showToast(
+    !key
+      ? 'Chave removida deste dispositivo.'
+      : shouldSync
+        ? (authUser ? 'Chave salva localmente; sincronização iniciada.' : 'Chave salva localmente para sincronizar quando conectar.')
+        : 'Chave salva somente neste dispositivo.',
+    'success'
+  );
+  if (inputId === 'gemini-workout-api-key') {
+    updateWorkoutGeminiKeyStatus(key, shouldSync);
+  }
+}
+
+function updateWorkoutGeminiKeyStatus(key, shouldSync) {
   const status = document.getElementById('workout-image-import-status');
-  if (status) status.textContent = key ? 'Chave salva neste dispositivo.' : 'Chave removida deste dispositivo.';
+  if (status) status.textContent = !key
+    ? 'Chave removida deste dispositivo.'
+    : shouldSync
+      ? 'Chave salva localmente e selecionada para sincronização privada.'
+      : 'Chave salva somente neste dispositivo.';
+}
+
+function saveGeminiWorkoutApiKey() {
+  saveGeminiApiKey('gemini-workout-api-key');
 }
 
 async function handleWorkoutImageImport(event) {
   const files = [...(event.currentTarget.files || [])];
   if (!files.length) return;
-  const apiKey = document.getElementById('gemini-workout-api-key')?.value.trim() || appConfig.geminiApiKey;
+  const apiKey = document.getElementById('gemini-workout-api-key')?.value.trim() || getGeminiApiKey();
   const status = document.getElementById('workout-image-import-status');
   const error = document.getElementById('workout-json-error');
   const input = event.currentTarget;
@@ -4350,7 +4549,10 @@ async function handleWorkoutImageImport(event) {
       throw new Error('Selecione somente arquivos de imagem.');
     }
     appConfig.geminiApiKey = apiKey;
-    savePersistedState(appData, appConfig);
+    appConfig.syncGeminiApiKey = document.getElementById('gemini-workout-api-key-sync')?.checked || false;
+    if (appConfig.syncGeminiApiKey && apiKey) getProfile().geminiApiKey = apiKey;
+    else delete getProfile().geminiApiKey;
+    void saveData(true);
     if (status) status.textContent = `Analisando ${files.length} imagem(ns) com Gemini...`;
     if (error) error.classList.add('hidden');
     input.disabled = true;
@@ -4458,7 +4660,7 @@ function importWorkoutListFromJson(parsed) {
         region: String(exercise.region || ''),
         muscleGroups: Array.isArray(exercise.muscleGroups) ? [...exercise.muscleGroups] : [],
         rest: Number.isFinite(Number(exercise.restSeconds ?? exercise.rest)) &&
-          Number(exercise.restSeconds ?? exercise.rest) > 0
+          Number(exercise.restSeconds ?? exercise.rest) >= 0
           ? Number(exercise.restSeconds ?? exercise.rest)
           : 120,
         videoUrl: String(exercise.videoUrl || ''),
@@ -5100,7 +5302,9 @@ function applyAiWorkoutToFichas() {
       warmupSets: normalizeWarmupSets(ex.warmupSets),
       workingSets: Math.max(1, Math.round(ex.workingSets || 3)),
       repsRange: ex.repsRange || '8-12 repetições',
-      rest: Number(ex.restSeconds) || 120,
+      rest: Number.isFinite(Number(ex.restSeconds)) && Number(ex.restSeconds) >= 0
+        ? Number(ex.restSeconds)
+        : 120,
       videoUrl: '',
       notes: '',
       warmupNotes: ex.warmupNotes || ''
@@ -5492,6 +5696,8 @@ function renderDietaView() {
       </div>
     </div>
 
+    ${renderGeminiApiKeySettings('dieta-gemini-key')}
+
     <div class="grid grid-cols-3 gap-1.5 bg-surface-900 p-1 rounded-full border subtle-border mb-4">
       <button onclick="setDietaSubTab('foto')" class="py-2 rounded-full text-xs font-extrabold transition-all ${subTab === 'foto' ? 'bg-brand text-slate-950' : 'text-slate-400 hover:text-white'}">📸 Foto Prato</button>
       <button onclick="setDietaSubTab('plano')" class="py-2 rounded-full text-xs font-extrabold transition-all ${subTab === 'plano' ? 'bg-brand text-slate-950' : 'text-slate-400 hover:text-white'}">✨ Gerar Plano</button>
@@ -5683,7 +5889,6 @@ function saveGeneralSettings(event) {
   appConfig.firebaseAuthDomain = document.getElementById('cfg-firebase-auth-domain').value.trim();
   appConfig.firebaseProjectId = document.getElementById('cfg-firebase-project-id').value.trim();
   appConfig.firebaseAppId = document.getElementById('cfg-firebase-app-id').value.trim();
-  appConfig.geminiApiKey = document.getElementById('cfg-gemini-key').value.trim();
   appConfig.defaultRestSeconds = Math.max(15, parseInt(document.getElementById('cfg-default-rest').value, 10) || 120);
   savePersistedState(appData, appConfig);
   startFirebaseAuthListener();
@@ -5971,6 +6176,7 @@ function renderProfileSettingsView() {
       </div>
       <button type="submit" ${profileAvatarCompressing ? 'disabled' : ''} class="w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950 disabled:opacity-50">Salvar perfil</button>
     </form>
+    ${renderGeminiApiKeySettings('config-gemini-key')}
     <div class="glass-card rounded-3xl p-4 mb-4">
       <h3 class="text-xs font-bold uppercase tracking-wider text-slate-300">Atualizações do app</h3>
       <p class="mt-1 text-[11px] text-slate-400">Atualiza os arquivos do app sem apagar sua conta ou seus dados salvos.</p>
@@ -6014,11 +6220,6 @@ function renderConfigView() {
     </div>
 
     <form onsubmit="saveGeneralSettings(event)" class="glass-card rounded-3xl p-4 space-y-4 mb-4">
-      <div>
-        <label class="block text-xs font-bold text-slate-300 mb-1">Chave API Gemini (Opcional • Para Foto de Prato)</label>
-        <input type="password" id="cfg-gemini-key" value="${escapeAttr(appConfig.geminiApiKey || '')}" placeholder="AIzaSy..." class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
-      </div>
-
       <div>
         <label class="block text-xs font-bold text-slate-300 mb-1">URL Firebase Realtime Database (sincronizar dispositivos)</label>
         <input type="url" id="cfg-firebase-url" value="${escapeAttr(appConfig.firebaseUrl || '')}" placeholder="https://seu-projeto-default-rtdb.firebaseio.com" class="w-full bg-surface-950 border border-white/10 focus:border-brand rounded-2xl px-4 py-3 text-xs text-white outline-none" />
@@ -6114,7 +6315,13 @@ function renderApp() {
     mainEl.innerHTML = '<div class="pt-16 text-center text-sm text-slate-400">Verificando sessão...</div>';
     return;
   }
-  if (!authUser) {
+  if (!authUser && offlineLoginVisible) {
+    if (nav) nav.classList.add('hidden');
+    if (profileSwitcher) profileSwitcher.classList.add('hidden');
+    mainEl.innerHTML = `${renderLoginView()}<button type="button" onclick="returnToOfflineMode()" class="mx-auto mt-3 block text-xs text-brand underline">Voltar ao modo local</button>`;
+    return;
+  }
+  if (!authUser && !offlineMode) {
     if (nav) nav.classList.add('hidden');
     if (profileSwitcher) profileSwitcher.classList.add('hidden');
     mainEl.innerHTML = renderLoginView();
@@ -6123,12 +6330,23 @@ function renderApp() {
   if (nav) nav.classList.remove('hidden');
   updateHeaderAndNavUI();
 
-  if (currentTab === 'treinar') mainEl.innerHTML = renderTreinarView();
-  else if (currentTab === 'fichas') mainEl.innerHTML = renderFichasView();
-  else if (currentTab === 'dieta') mainEl.innerHTML = renderDietaView();
-  else if (currentTab === 'evolucao') mainEl.innerHTML = renderEvolucaoView();
-  else if (currentTab === 'checkins') mainEl.innerHTML = renderCheckinsView();
-  else if (currentTab === 'config') mainEl.innerHTML = renderConfigView();
+  const offlineNotice = offlineMode ? `
+    <aside class="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-400/25 bg-amber-400/5 px-3 py-2" role="status">
+      <span class="text-[11px] text-amber-200">Modo Local • seus dados continuam salvos neste dispositivo.</span>
+      <div class="flex items-center gap-3">
+        <button type="button" onclick="retryFirebaseSync()" class="whitespace-nowrap text-[11px] font-bold text-brand underline">Tentar sincronizar novamente</button>
+        <button type="button" onclick="showOfflineLogin()" class="whitespace-nowrap text-[11px] font-bold text-slate-300 underline">Entrar</button>
+      </div>
+    </aside>
+  ` : '';
+  let tabHtml = '';
+  if (currentTab === 'treinar') tabHtml = renderTreinarView();
+  else if (currentTab === 'fichas') tabHtml = renderFichasView();
+  else if (currentTab === 'dieta') tabHtml = renderDietaView();
+  else if (currentTab === 'evolucao') tabHtml = renderEvolucaoView();
+  else if (currentTab === 'checkins') tabHtml = renderCheckinsView();
+  else if (currentTab === 'config') tabHtml = renderConfigView();
+  mainEl.innerHTML = offlineNotice + tabHtml;
 }
 
 // Expor funções chamadas via atributos HTML (onclick/onsubmit/onchange)
@@ -6137,7 +6355,9 @@ Object.assign(window, {
   setTab,
   adjustTimer,
   toggleTimerPause,
+  startRestTimer,
   stopTimer,
+  stopTimerFromControl,
   closeModal,
   openExerciseVideoModal,
   selectSplit,
@@ -6166,6 +6386,7 @@ Object.assign(window, {
   openWorkoutJsonImportModal,
   handleWorkoutJsonFile,
   saveGeminiWorkoutApiKey,
+  saveGeminiApiKey,
   handleWorkoutImageImport,
   importWorkoutJson,
   updateWorkoutSplitScheduleDay,
@@ -6215,6 +6436,9 @@ Object.assign(window, {
   signInWithProvider,
   resetAccountPassword,
   setAuthMode,
+  retryFirebaseSync,
+  showOfflineLogin,
+  returnToOfflineMode,
   signOutCurrentUser,
   updateAppVersion,
   exportBackupJson,

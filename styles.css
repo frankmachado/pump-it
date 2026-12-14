@@ -1,5 +1,11 @@
 * { -webkit-tap-highlight-color: transparent; }
 
+html,
+body {
+  overflow-x: hidden;
+  touch-action: manipulation;
+}
+
 body {
   background-color: #090d16;
   color: #f8fafc;
@@ -7,8 +13,54 @@ body {
   font-variant-numeric: tabular-nums;
   overscroll-behavior-y: none;
   -webkit-font-smoothing: antialiased;
-  padding-top: env(safe-area-inset-top);
-  padding-bottom: env(safe-area-inset-bottom);
+  padding-top: 0;
+  padding-bottom: 0;
+}
+
+header {
+  padding-top: calc(0.875rem + env(safe-area-inset-top)) !important;
+}
+
+#app-main {
+  padding-bottom: calc(11rem + env(safe-area-inset-bottom));
+}
+
+#app-nav {
+  padding-bottom: calc(0.5rem + env(safe-area-inset-bottom));
+}
+
+#floating-timer {
+  bottom: calc(5rem + env(safe-area-inset-bottom));
+}
+
+#toast-container {
+  bottom: calc(6rem + env(safe-area-inset-bottom));
+}
+
+#modal-content {
+  padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));
+}
+
+input,
+select,
+textarea {
+  font-size: 16px !important;
+}
+
+@media (max-width: 639px) {
+  .timer-layout {
+    justify-content: flex-start;
+  }
+
+  #timer-display {
+    margin-left: auto;
+  }
+
+  .timer-controls {
+    width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
 }
 
 h1, h2, h3, h4, .font-display {
