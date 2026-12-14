@@ -2543,8 +2543,8 @@ function startWorkoutSession() {
   const activeSessionDate = activeSession?.dateKey ||
     (activeSession?.startedAt ? getLocalDateKey(new Date(activeSession.startedAt)) : null);
   if (activeSession && activeSessionDate !== todayKey) {
-    showToast('Sessão anterior arquivada. Pronto para iniciar o treino de hoje.', 'error');
-  // return; (trava removida)
+    getProfile().activeSession = null;
+    showToast('Sessão anterior arquivada. Iniciando treino de hoje.', 'info');
   }
   ensureActiveSession(split);
   saveData(true);
@@ -3991,7 +3991,7 @@ function renderTreinarView() {
       <div
         ontouchstart="handleCardTouchStart(event)"
         ontouchend="handleCardTouchEnd(event)"
-        class="glass-card rounded-3xl p-4 fade-in touch-pan-y"
+        data-card-index="${safeIdx}" class="glass-card rounded-3xl p-4 fade-in touch-pan-y"
       >
         <div class="flex items-center justify-between gap-2 pb-3 mb-3 border-b subtle-border">
           <button onclick="navigateExerciseCard(-1)" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
