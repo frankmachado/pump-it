@@ -3856,9 +3856,7 @@ function renderTreinarView() {
   const hasActiveSession = profile.activeSession && profile.activeSession.splitId === split.id;
   const session = hasActiveSession ? profile.activeSession : null;
   const todayKey = getLocalDateKey(new Date());
-  const completedToday = (profile.workoutHistory || []).some(workout =>
-    workout.splitId === split?.id && workout.date === todayKey
-  );
+  const completedToday = (profile.workoutHistory || []).some(w => w.splitId === split.id && w.date === getLocalDateKey(new Date()));
   const totalEx = split.exercises.length;
   const safeIdx = totalEx > 0 ? Math.min(appConfig.activeExerciseIndex || 0, totalEx - 1) : 0;
   appConfig.activeExerciseIndex = safeIdx;
@@ -4038,6 +4036,10 @@ function renderTreinarView() {
         ${hasActiveSession ? `
           <button onclick="finishWorkoutSession()" class="w-full py-4 rounded-full bg-gradient-to-r from-brand to-emerald-400 hover:brightness-105 text-slate-950 font-display font-black text-sm shadow-lg shadow-emerald-500/20">
             ■ Finalizar Treino e Ver Progresso
+          </button>
+        ` : completedToday ? `
+          <button type="button" disabled class="w-full py-4 rounded-full bg-surface-850 border border-brand/40 text-brand font-display font-black text-sm cursor-not-allowed opacity-90">
+            ✓ Treino de Hoje Concluído
           </button>
         ` : `
           <button onclick="startWorkoutSession()" class="w-full py-4 rounded-full bg-brand hover:bg-brand-hover text-slate-950 font-display font-black text-sm shadow-lg shadow-emerald-500/20">
