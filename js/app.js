@@ -2437,15 +2437,17 @@ function setWorkoutViewMode(mode) {
 
 function navigateExerciseCard(delta) {
   const split = getSelectedSplit();
-  if (!split || split.exercises.length === 0) return;
+  if (!split || !Array.isArray(split.exercises) || split.exercises.length === 0) return;
   const total = split.exercises.length;
-  appConfig.activeExerciseIndex = (appConfig.activeExerciseIndex + delta + total) % total;
-  savePersistedState(appData, appConfig);
+  const current = Number(appConfig.activeExerciseIndex) || 0;
+  const step = Number(delta) || 0;
+  appConfig.activeExerciseIndex = ((current + step) % total + total) % total;
   renderApp();
+  savePersistedState(appData, appConfig);
 }
 
 function goToExerciseCard(index) {
-  appConfig.activeExerciseIndex = index;
+  appConfig.activeExerciseIndex = Number(index) || 0;
   appConfig.workoutViewMode = 'card';
   savePersistedState(appData, appConfig);
   renderApp();
