@@ -2446,8 +2446,16 @@ function setWorkoutViewMode(mode) {
   renderApp();
 }
 
-function navigateExerciseCard(delta) {
-  if (typeof isRapidRepeat === 'function' && isRapidRepeat('nav-exercise-card', 250)) return;
+function navigateExerciseCard(delta, ev) {
+  if (ev) {
+    if (typeof ev.preventDefault === 'function') ev.preventDefault();
+    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
+    if (ev.detail && ev.detail > 1) return;
+  }
+  if (document.activeElement && typeof document.activeElement.blur === 'function') {
+    document.activeElement.blur();
+  }
+  if (typeof isRapidRepeat === 'function' && isRapidRepeat('nav-exercise-card', 480)) return;
   const split = getSelectedSplit();
   if (!split || !Array.isArray(split.exercises) || split.exercises.length === 0) return;
   const total = split.exercises.length;
@@ -3991,10 +3999,10 @@ function renderTreinarView() {
       <div
         ontouchstart="handleCardTouchStart(event)"
         ontouchend="handleCardTouchEnd(event)"
-        data-card-index="${safeIdx}" class="glass-card rounded-3xl p-4 fade-in touch-pan-y"
+        data-card-index="${safeIdx}" class="glass-card rounded-3xl p-4 min-h-[380px] flex flex-col justify-between fade-in touch-pan-y"
       >
         <div class="flex items-center justify-between gap-2 pb-3 mb-3 border-b subtle-border">
-          <button onclick="navigateExerciseCard(-1)" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
+          <button onclick="navigateExerciseCard(-1, event)" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
 
           <div class="text-center min-w-0 flex-1">
             <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Exercício ${safeIdx + 1} de ${totalEx}</span>
@@ -4004,7 +4012,7 @@ function renderTreinarView() {
             </div>
           </div>
 
-          <button onclick="navigateExerciseCard(1)" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">→</button>
+          <button onclick="navigateExerciseCard(1, event)" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">→</button>
         </div>
 
         <div class="flex items-center justify-between gap-2 mb-3">
@@ -4029,8 +4037,8 @@ function renderTreinarView() {
           </button>
 
           <div class="flex items-center gap-1.5">
-            <button type="button" onclick="navigateExerciseCard(-1)" class="px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-xs font-bold text-slate-300">← Anterior</button>
-            <button type="button" onclick="navigateExerciseCard(1)" class="px-3.5 py-2 rounded-full bg-brand/15 hover:bg-brand/25 text-xs font-extrabold text-brand">Próximo →</button>
+            <button type="button" onclick="navigateExerciseCard(-1, event)" class="px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-xs font-bold text-slate-300">← Anterior</button>
+            <button type="button" onclick="navigateExerciseCard(1, event)" class="px-3.5 py-2 rounded-full bg-brand/15 hover:bg-brand/25 text-xs font-extrabold text-brand">Próximo →</button>
           </div>
         </div>
       </div>
