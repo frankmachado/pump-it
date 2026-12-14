@@ -5,10 +5,15 @@ import {
   GoogleAuthProvider,
   createUserWithEmailAndPassword,
   getAuth,
+  getRedirectResult,
   onAuthStateChanged,
   sendPasswordResetEmail,
+  setPersistence,
+  browserLocalPersistence,
+  browserSessionPersistence,
   signInWithEmailAndPassword,
   signInWithPopup,
+  signInWithRedirect,
   signOut
 } from 'https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js';
 
@@ -158,7 +163,29 @@ export function authenticateWithEmail(config, email, password, createAccount = f
 export async function authenticateWithProvider(config, providerName) {
   if (providerName !== 'google') throw new Error('Provedor de autenticação não suportado.');
   const auth = getFirebaseAuth(config);
-  return await signInWithPopup(auth, new GoogleAuthProvider());
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+  } catch (error) {
+    await setPersistence(auth, browserSessionPersistence);
+  }
+  const isAppleMobile = /iP(hone|od|ad)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  if (isAppleMobile) {
+    await signInWithRedirect(auth, provider);
+    return null;
+  }
+  return await signInWithPopup(auth, provider);
+}
+
+export async function resolveFirebaseRedirect(config) {
+  const auth = getFirebaseAuth(config);
+  try {
+    await setPersistence(auth, browserLocalPersistence);
+  } catch (error) {
+    await setPersistence(auth, browserSessionPersistence);
+  }
+  return await getRedirectResult(auth);
 }
 
 export function requestPasswordReset(config, email) {

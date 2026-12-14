@@ -69,10 +69,38 @@ import {
   parseAiJson,
   isWorkoutExerciseRedundant,
   buildLocalFallbackPlan,
-  buildLocalCoachReply
+  buildLocalCoachReply,
+  resolveFirebaseRedirect
 } from './services.js';
 
 let { config: appConfig, data: appData } = loadPersistedState();
+const initialActiveExerciseIndex = Number.isFinite(Number(appConfig.activeExerciseIndex)) ? Number(appConfig.activeExerciseIndex) : 0;
+window.__pumpIndexDebug = [];
+function recordPumpIndexChange(source, splitId, previous, next, extra = '') {
+  window.__pumpIndexDebug.push({
+    at: new Date().toISOString(),
+    source,
+    splitId,
+    previous,
+    next,
+    extra,
+    stack: new Error().stack || ''
+  });
+  if (window.__pumpIndexDebug.length > 5) window.__pumpIndexDebug.shift();
+  console.debug('[Pump Index]', source, splitId, `${previous} -> ${next}`, extra);
+}
+Object.defineProperty(appConfig, 'activeExerciseIndex', {
+  configurable: true,
+  enumerable: true,
+  get() { return appConfig.__activeExerciseIndexValue ?? initialActiveExerciseIndex; },
+  set(value) {
+    const previous = appConfig.__activeExerciseIndexValue ?? initialActiveExerciseIndex;
+    const next = Number.isFinite(Number(value)) ? Number(value) : 0;
+    if (previous !== next) recordPumpIndexChange('appConfig.activeExerciseIndex', appConfig.selectedSplitId, previous, next);
+    appConfig.__activeExerciseIndexValue = next;
+  }
+});
+appConfig.activeExerciseIndex = initialActiveExerciseIndex;
 appConfig.geminiApiKey = appData.profiles[appConfig.activeProfile]?.geminiApiKey || appConfig.geminiApiKey || '';
 appConfig.syncGeminiApiKey = Boolean(appData.profiles[appConfig.activeProfile]?.geminiApiKey || appConfig.syncGeminiApiKey);
 const legacyLocalData = JSON.parse(JSON.stringify(appData));
@@ -2425,7 +2453,21 @@ function openExerciseVideoModal(exerciseId) {
 }
 
 /* ==================== TAB 1: TREINAR ==================== */
-const activeCardIndexBySplit = {};
+const activeCardIndexBySplit = new Proxy({}, {
+  set(target, splitId, value) {
+    const previous = target[splitId] ?? 0;
+    const next = Math.max(0, Math.trunc(Number(value) || 0));
+    if (previous !== next) recordPumpIndexChange('activeCardIndexBySplit', String(splitId), previous, next);
+    target[splitId] = next;
+    return true;
+  }
+});
+
+function setActiveCardIndex(splitId, value, reason = 'unknown') {
+  const previous = activeCardIndexBySplit[splitId] ?? 0;
+  const next = Math.max(0, Math.trunc(Number(value) || 0));
+  activeCardIndexBySplit[splitId] = next;
+}
 
 function getSplitCardIndex(splitId, totalEx) {
   if (!splitId || totalEx <= 0) return 0;
@@ -2474,14 +2516,14 @@ function navigateExerciseCard(delta, ev, sourceIndex, sourceSplitId, originCard)
       (sourceIndex !== undefined && Number(sourceIndex) !== cardIndex)
     ) return;
     current = cardIndex;
-    activeCardIndexBySplit[split.id] = current;
+    setActiveCardIndex(split.id, current, 'navigate/source-card');
   } else {
     if (ev) return;
     if (sourceIndex !== undefined && Number(sourceIndex) !== current) return;
   }
   const step = Math.trunc(Number(delta) || 0);
   const next = ((current + step) % total + total) % total;
-  activeCardIndexBySplit[split.id] = next;
+  setActiveCardIndex(split.id, next, 'navigate/button-or-swipe');
   appConfig.activeExerciseIndex = next;
   renderApp();
 }
@@ -3961,6 +4003,9 @@ function renderTreinarView() {
     `;
   } else {
     const ex = split.exercises[safeIdx];
+  const indexDebug = window.__pumpIndexDebug.slice(-3).map(entry =>
+    `${entry.previous}→${entry.next} (${entry.source})`
+  ).join(' · ');
     const ref = profile.refs[ex.name] || { weight: 10, reps: 10 };
     const exState = session?.exercises?.[ex.id] || createExerciseSessionState(profile, split, ex, ref);
 
@@ -4015,6 +4060,7 @@ function renderTreinarView() {
     };
 
     bodyHtml = `
+      ${hasActiveSession ? `<div class="mb-2 rounded-xl border border-amber-400/20 bg-amber-400/5 px-3 py-2 text-[9px] text-amber-200/80 break-words">Última troca: ${escapeHtml(indexDebug || 'nenhuma')}</div>` : ''}
       <div
         ontouchstart="handleCardTouchStart(event)"
         ontouchend="handleCardTouchEnd(event)"
@@ -6586,9 +6632,14 @@ Object.assign(window, {
   handleCardTouchEnd
 });
 
-window.addEventListener('DOMContentLoaded', () => {
+window.addEventListener('DOMContentLoaded', async () => {
   registerAppServiceWorker();
   startCloudSync();
+  try {
+    await resolveFirebaseRedirect(appConfig);
+  } catch (error) {
+    console.warn('[Pump It] Firebase redirect não concluído:', error);
+  }
   window.addEventListener('online', () => pullFromFirebase(true));
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') pullFromFirebase(true);
