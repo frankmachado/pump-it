@@ -2422,8 +2422,19 @@ function openExerciseVideoModal(exerciseId) {
 }
 
 /* ==================== TAB 1: TREINAR ==================== */
+const activeCardIndexBySplit = {};
+
+function getSplitCardIndex(splitId, totalEx) {
+  if (!splitId || totalEx <= 0) return 0;
+  const raw = activeCardIndexBySplit[splitId] ?? 0;
+  const idx = Math.max(0, Math.min(totalEx - 1, Math.trunc(Number(raw) || 0)));
+  activeCardIndexBySplit[splitId] = idx;
+  return idx;
+}
+
 function selectSplit(splitId) {
   appConfig.selectedSplitId = splitId;
+  activeCardIndexBySplit[splitId] = 0;
   appConfig.activeExerciseIndex = 0;
   savePersistedState(appData, appConfig);
   renderApp();
@@ -2436,18 +2447,23 @@ function setWorkoutViewMode(mode) {
 }
 
 function navigateExerciseCard(delta) {
-  if (typeof isRapidRepeat === 'function' && isRapidRepeat('nav-exercise-card', 220)) return;
+  if (typeof isRapidRepeat === 'function' && isRapidRepeat('nav-exercise-card', 250)) return;
   const split = getSelectedSplit();
   if (!split || !Array.isArray(split.exercises) || split.exercises.length === 0) return;
   const total = split.exercises.length;
-  const current = Math.max(0, Math.min(total - 1, Math.trunc(Number(appConfig.activeExerciseIndex) || 0)));
+  const current = getSplitCardIndex(split.id, total);
   const step = Math.trunc(Number(delta) || 0);
-  appConfig.activeExerciseIndex = ((current + step) % total + total) % total;
+  const next = ((current + step) % total + total) % total;
+  activeCardIndexBySplit[split.id] = next;
+  appConfig.activeExerciseIndex = next;
   renderApp();
 }
 
 function goToExerciseCard(index) {
-  appConfig.activeExerciseIndex = Number(index) || 0;
+  const split = getSelectedSplit();
+  const nextIdx = Math.max(0, Math.trunc(Number(index) || 0));
+  if (split) activeCardIndexBySplit[split.id] = nextIdx;
+  appConfig.activeExerciseIndex = nextIdx;
   appConfig.workoutViewMode = 'card';
   savePersistedState(appData, appConfig);
   renderApp();
@@ -2766,6 +2782,7 @@ function finishWorkoutSession() {
     updateWorkoutTotals(profile);
   }
   profile.activeSession = null;
+  activeCardIndexBySplit[split.id] = 0;
   appConfig.activeExerciseIndex = 0;
   stopTimer();
   saveData(true);
@@ -3873,7 +3890,7 @@ function renderTreinarView() {
   const todayKey = getLocalDateKey(new Date());
   const completedToday = (profile.workoutHistory || []).some(w => w.splitId === split.id && w.date === getLocalDateKey(new Date()));
   const totalEx = split.exercises.length;
-  const safeIdx = totalEx > 0 ? Math.min(appConfig.activeExerciseIndex || 0, totalEx - 1) : 0;
+  const safeIdx = getSplitCardIndex(split.id, totalEx);
   appConfig.activeExerciseIndex = safeIdx;
 
   let bodyHtml = '';
@@ -6351,6 +6368,7 @@ function handleCardTouchStart(e) {
 }
 
 function handleCardTouchEnd(e) {
+  if (e.target && e.target.closest('button, input, select, textarea, a')) return;
   if (!e.changedTouches || e.changedTouches.length === 0) return;
   const dx = e.changedTouches[0].clientX - touchStartX;
   const dy = e.changedTouches[0].clientY - touchStartY;
