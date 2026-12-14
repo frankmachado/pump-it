@@ -2602,8 +2602,7 @@ function finishWorkoutSession() {
   const sessionDate = session.dateKey ||
     (session.startedAt ? getLocalDateKey(new Date(session.startedAt)) : null);
   if (sessionDate !== today) {
-    showToast('Este treino foi iniciado em outro dia e não pode mais ser finalizado.', 'error');
-    return;
+    session.dateKey = today;
   }
   const durationSeconds = Math.max(1, Math.round((Date.now() - session.startedAt) / 1000));
   const durationMin = Math.max(1, Math.round(durationSeconds / 60));
