@@ -2591,6 +2591,21 @@ function toggleSetDone(exId, type, idx) {
   renderApp();
 }
 
+function reopenTodayWorkout() {
+  const split = getSelectedSplit();
+  const profile = getProfile();
+  if (!split || !profile) return;
+  const today = getLocalDateKey(new Date());
+  if (Array.isArray(profile.workoutHistory)) {
+    profile.workoutHistory = profile.workoutHistory.filter(
+      w => !(w.splitId === split.id && w.date === today)
+    );
+  }
+  saveData(true);
+  renderApp();
+  showToast('Treino de hoje reaberto. Você já pode iniciar novamente.', 'info');
+}
+
 function finishWorkoutSession() {
   if (isRapidRepeat('finish-workout', 700)) return;
   const split = getSelectedSplit();
@@ -4038,9 +4053,14 @@ function renderTreinarView() {
             ■ Finalizar Treino e Ver Progresso
           </button>
         ` : completedToday ? `
-          <button type="button" disabled class="w-full py-4 rounded-full bg-surface-850 border border-brand/40 text-brand font-display font-black text-sm cursor-not-allowed opacity-90">
-            ✓ Treino de Hoje Concluído
-          </button>
+          <div class="space-y-2 text-center">
+            <button type="button" disabled class="w-full py-4 rounded-full bg-surface-850 border border-brand/40 text-brand font-display font-black text-sm cursor-not-allowed opacity-90">
+              ✓ Treino de Hoje Concluído
+            </button>
+            <button type="button" onclick="reopenTodayWorkout()" class="text-[11px] font-semibold text-slate-400 hover:text-white underline">
+              Desfazer conclusão de hoje
+            </button>
+          </div>
         ` : `
           <button onclick="startWorkoutSession()" class="w-full py-4 rounded-full bg-brand hover:bg-brand-hover text-slate-950 font-display font-black text-sm shadow-lg shadow-emerald-500/20">
             ▶ Iniciar Treino (${escapeHtml(split.name)})
@@ -6417,6 +6437,7 @@ Object.assign(window, {
   updateSetField,
   toggleSetDone,
   finishWorkoutSession,
+  reopenTodayWorkout,
   startCardioSession,
   finishCardioSession,
   cancelCardioSession,
