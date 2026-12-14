@@ -2436,14 +2436,14 @@ function setWorkoutViewMode(mode) {
 }
 
 function navigateExerciseCard(delta) {
+  if (typeof isRapidRepeat === 'function' && isRapidRepeat('nav-exercise-card', 220)) return;
   const split = getSelectedSplit();
   if (!split || !Array.isArray(split.exercises) || split.exercises.length === 0) return;
   const total = split.exercises.length;
-  const current = Number(appConfig.activeExerciseIndex) || 0;
-  const step = Number(delta) || 0;
+  const current = Math.max(0, Math.min(total - 1, Math.trunc(Number(appConfig.activeExerciseIndex) || 0)));
+  const step = Math.trunc(Number(delta) || 0);
   appConfig.activeExerciseIndex = ((current + step) % total + total) % total;
   renderApp();
-  savePersistedState(appData, appConfig);
 }
 
 function goToExerciseCard(index) {
