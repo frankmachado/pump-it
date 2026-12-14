@@ -1,6 +1,6 @@
-// build: 1797281934
-// cache-bust: 1797281934
-const CACHE_NAME = 'pump-it-v5';
+// build: 1797282347
+// cache-bust: 1797282347
+const CACHE_NAME = 'pump-it-v6';
 const CACHE_PREFIX = 'pump-it-';
 const APP_SHELL = [
   './index.html',

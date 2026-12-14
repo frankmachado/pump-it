@@ -615,6 +615,7 @@ let touchStartX = null;
 let touchStartY = null;
 let touchStartCardIndex = null;
 let touchStartSplitId = null;
+let touchStartCard = null;
 let cloudSyncInProgress = false;
 let cloudPushPending = false;
 let cloudPushRequired = false;
@@ -2448,7 +2449,7 @@ function setWorkoutViewMode(mode) {
   renderApp();
 }
 
-function navigateExerciseCard(delta, ev, sourceIndex, sourceSplitId) {
+function navigateExerciseCard(delta, ev, sourceIndex, sourceSplitId, originCard) {
   if (ev) {
     if (typeof ev.preventDefault === 'function') ev.preventDefault();
     if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
@@ -2460,8 +2461,24 @@ function navigateExerciseCard(delta, ev, sourceIndex, sourceSplitId) {
   if (!split || !Array.isArray(split.exercises) || split.exercises.length === 0) return;
   if (sourceSplitId && sourceSplitId !== split.id) return;
   const total = split.exercises.length;
-  const current = getSplitCardIndex(split.id, total);
-  if (sourceIndex !== undefined && Number(sourceIndex) !== current) return;
+  const sourceCard = originCard || ev?.currentTarget?.closest?.('[data-card-index][data-split-id]');
+  let current = getSplitCardIndex(split.id, total);
+  if (sourceCard) {
+    if (!sourceCard.isConnected) return;
+    const cardIndex = Number(sourceCard.dataset.cardIndex);
+    if (
+      sourceCard.dataset.splitId !== split.id ||
+      !Number.isInteger(cardIndex) ||
+      cardIndex < 0 ||
+      cardIndex >= total ||
+      (sourceIndex !== undefined && Number(sourceIndex) !== cardIndex)
+    ) return;
+    current = cardIndex;
+    activeCardIndexBySplit[split.id] = current;
+  } else {
+    if (ev) return;
+    if (sourceIndex !== undefined && Number(sourceIndex) !== current) return;
+  }
   const step = Math.trunc(Number(delta) || 0);
   const next = ((current + step) % total + total) % total;
   activeCardIndexBySplit[split.id] = next;
@@ -6378,12 +6395,14 @@ function handleCardTouchStart(e) {
   touchStartY = null;
   touchStartCardIndex = null;
   touchStartSplitId = null;
+  touchStartCard = null;
   if (!e.touches || e.touches.length !== 1) return;
   if (e.target?.closest('button, input, select, textarea, a')) return;
   touchStartX = e.touches[0].clientX;
   touchStartY = e.touches[0].clientY;
   touchStartCardIndex = Number(e.currentTarget?.dataset.cardIndex);
   touchStartSplitId = e.currentTarget?.dataset.splitId || null;
+  touchStartCard = e.currentTarget;
 }
 
 function handleCardTouchEnd(e) {
@@ -6391,10 +6410,12 @@ function handleCardTouchEnd(e) {
   const startY = touchStartY;
   const sourceIndex = touchStartCardIndex;
   const sourceSplitId = touchStartSplitId;
+  const sourceCard = touchStartCard;
   touchStartX = null;
   touchStartY = null;
   touchStartCardIndex = null;
   touchStartSplitId = null;
+  touchStartCard = null;
   if (startX === null || startY === null) return;
   if (e.target && e.target.closest('button, input, select, textarea, a')) return;
   if (!e.changedTouches || e.changedTouches.length !== 1) return;
@@ -6402,7 +6423,7 @@ function handleCardTouchEnd(e) {
   const dy = e.changedTouches[0].clientY - startY;
   if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
     if (e.cancelable) e.preventDefault();
-    navigateExerciseCard(dx < 0 ? 1 : -1, null, sourceIndex, sourceSplitId);
+    navigateExerciseCard(dx < 0 ? 1 : -1, null, sourceIndex, sourceSplitId, sourceCard);
   }
 }
 
