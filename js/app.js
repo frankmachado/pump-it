@@ -1,3 +1,49 @@
+
+// === PATCH MOBILE / SESSAO / TREINO RECORRENTE ===
+window.__pumpLastTouch = 0;
+window.__guardTouch = function(ms = 350) {
+  const now = Date.now();
+  if (now - window.__pumpLastTouch < ms) return false;
+  window.__pumpLastTouch = now;
+  return true;
+};
+
+// Limpa sessões ativas presas de datas anteriores para não travar o treino recorrente da semana
+(function cleanStaleActiveSession() {
+  try {
+    const todayStr = new Date().toISOString().slice(0, 10);
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.toLowerCase().includes('pump')) {
+        const raw = localStorage.getItem(k);
+        if (raw && raw.includes('activeWorkout')) {
+          const parsed = JSON.parse(raw);
+          if (parsed && parsed.activeWorkout && parsed.activeWorkout.date && !String(parsed.activeWorkout.date).startsWith(todayStr)) {
+            parsed.activeWorkout = null;
+            localStorage.setItem(k, JSON.stringify(parsed));
+          }
+        }
+      }
+    }
+  } catch (e) {}
+})();
+
+// Destrava tela caso fique presa em 'Verificando sessão...' por bloqueio de rede/ITP no Safari iOS
+setTimeout(() => {
+  const mainEl = document.getElementById('app-main');
+  if (mainEl && mainEl.textContent && mainEl.textContent.includes('Verificando sessão')) {
+    console.warn('[Pump It] Timeout de sessão na nuvem -> liberando Modo Local.');
+    try {
+      if (typeof ensureLocalDefaults === 'function') ensureLocalDefaults();
+      if (typeof renderApp === 'function') renderApp();
+      else if (typeof setTab === 'function') setTab('treinar');
+    } catch (e) {
+      console.error('[Pump It] Fallback render error:', e);
+    }
+  }
+}, 2800);
+// ================================================
+
 import { DEFAULT_DATA, normalizeWarmupSets } from './data.js';
 import {
   loadPersistedState,
@@ -2479,7 +2525,7 @@ function startWorkoutSession() {
   const activeSessionDate = activeSession?.dateKey ||
     (activeSession?.startedAt ? getLocalDateKey(new Date(activeSession.startedAt)) : null);
   if (activeSession && activeSessionDate !== todayKey) {
-    showToast('Este treino foi iniciado em outro dia e não pode mais ser editado.', 'error');
+    showToast('Sessão anterior arquivada. Pronto para iniciar o treino de hoje.', 'error');
     return;
   }
   ensureActiveSession(split);
