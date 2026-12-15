@@ -9,7 +9,7 @@ body {
 body {
   background-color: #090d16;
   color: #f8fafc;
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
   font-variant-numeric: tabular-nums;
   overscroll-behavior-y: none;
   -webkit-font-smoothing: antialiased;
@@ -64,7 +64,7 @@ textarea {
 }
 
 h1, h2, h3, h4, .font-display {
-  font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  font-family: 'Space Grotesk', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
 }
 
 .glass-card {
@@ -125,7 +125,7 @@ textarea {
 
 .cardio-route polyline {
   fill: none;
-  stroke: #fc4c02;
+  stroke: #00d48a; filter: drop-shadow(0 0 4px rgba(0, 212, 138, 0.45));
   stroke-width: 3;
   stroke-linecap: round;
   stroke-linejoin: round;

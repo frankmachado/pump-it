@@ -190,10 +190,10 @@ const ACTIVITY_TYPES = [
   { id: 'outro', label: 'Outro' }
 ];
 const WORKOUT_PHOTO_TEMPLATES = [
-  { id: 'complete', label: 'Treino.io Completo (título + métricas)' },
-  { id: 'metrics', label: 'Treino.io Métricas (só card)' },
-  { id: 'minimal', label: 'Treino.io Minimalista (só título)' },
-  { id: 'strava', label: 'Estilo Strava (sem caixa)' }
+  { id: 'complete', label: 'Pump-It Completo (título + métricas)' },
+  { id: 'strava', label: 'Pump-It Transparente (sem caixa)' },
+  { id: 'metrics', label: 'Pump-It Métricas (só card)' },
+  { id: 'minimal', label: 'Pump-It Minimalista (só título)' }
 ];
 const MUSCLE_FOCUS_OPTIONS = [
   { id: 'peito', label: 'Peito' },
@@ -468,15 +468,15 @@ function renderCardioStartPanel() {
   const options = ACTIVITY_TYPES.filter(type => CARDIO_ACTIVITY_TYPES.has(type.id))
     .map(type => `<option value="${type.id}">${type.label}</option>`).join('');
   return `
-    <section class="glass-card mb-4 rounded-3xl border border-orange-500/25 p-4">
+    <section class="glass-card mb-4 rounded-3xl border border-emerald-500/25 p-4">
       <div class="mb-3">
-        <span class="text-[10px] font-bold uppercase tracking-wider text-orange-300">Cardio com GPS</span>
+        <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Cardio com GPS</span>
         <h3 class="font-display text-lg font-black text-white">Registre seu percurso</h3>
         <p class="mt-1 text-[11px] text-slate-400">Distância, tempo e ritmo/velocidade ao vivo. Mantenha o app aberto durante o trajeto.</p>
       </div>
       <div class="grid grid-cols-[1fr_auto] gap-2">
         <select id="training-cardio-type" aria-label="Modalidade cardio" class="min-w-0 rounded-xl border border-white/10 bg-surface-950 px-3 py-3 text-xs font-bold text-white">${options}</select>
-        <button type="button" onclick="startCardioSession(document.getElementById('training-cardio-type').value)" class="rounded-xl bg-orange-500 px-4 py-3 text-xs font-extrabold text-white">▶ Iniciar GPS</button>
+        <button type="button" onclick="startCardioSession(document.getElementById('training-cardio-type').value)" class="rounded-xl bg-brand text-slate-950 shadow-lg shadow-emerald-500/20 px-4 py-3 text-xs font-extrabold text-slate-950">▶ Iniciar GPS</button>
       </div>
       <button type="button" onclick="openManualActivityToday()" class="mt-2 w-full rounded-xl bg-surface-850 px-3 py-2.5 text-xs font-bold text-brand">Lançar cardio manualmente</button>
     </section>
@@ -492,7 +492,7 @@ function renderCardioSessionModal() {
   });
   return `
     <div class="mb-4 text-center">
-      <span class="text-[10px] font-bold uppercase tracking-wider text-orange-300">Cardio GPS • ${escapeHtml(activity?.label || 'Atividade')}</span>
+      <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Cardio GPS • ${escapeHtml(activity?.label || 'Atividade')}</span>
       <h3 class="mt-1 font-display text-xl font-black text-white">Percurso em andamento</h3>
       <p class="mt-1 text-xs text-slate-400">Permita o acesso à localização e mantenha esta tela aberta.</p>
     </div>
@@ -508,7 +508,7 @@ function renderCardioSessionModal() {
     <p id="cardio-gps-status" role="status" class="mt-3 text-center text-[11px] text-slate-400">Solicitando sinal GPS...</p>
     <div class="mt-4 grid grid-cols-2 gap-2">
       <button type="button" onclick="cancelCardioSession()" class="rounded-full bg-surface-850 py-3 text-xs font-bold text-slate-300">Cancelar</button>
-      <button type="button" onclick="finishCardioSession()" class="rounded-full bg-orange-500 py-3 text-xs font-extrabold text-white">Finalizar cardio</button>
+      <button type="button" onclick="finishCardioSession()" class="rounded-full bg-brand text-slate-950 shadow-lg shadow-emerald-500/20 py-3 text-xs font-extrabold text-slate-950">Finalizar cardio</button>
     </div>
   `;
 }
@@ -1732,15 +1732,15 @@ function openManualActivityCheckin(checkinId = null, prefill = null) {
       <h3 class="font-display text-lg font-black text-white">${existingCheckin ? 'Editar check-in' : 'Registrar atividade'}</h3>
       <p class="mt-1 text-xs text-slate-400">Atualize os dados da atividade, as observações e a foto.</p>
     </div>
-      ${!existingCheckin ? `<div class="mb-4 rounded-2xl border border-orange-500/25 bg-orange-500/5 p-3">
-        <p class="mb-2 text-[10px] font-bold uppercase tracking-wider text-orange-300">Cardio GPS</p>
+      ${!existingCheckin ? `<div class="mb-4 rounded-2xl border border-emerald-500/25 bg-emerald-500/5 p-3">
+        <p class="mb-2 text-[10px] font-bold uppercase tracking-wider text-brand">Cardio GPS</p>
         <div class="grid grid-cols-[1fr_auto] gap-2">
           <select id="manual-cardio-type" aria-label="Modalidade cardio GPS" class="min-w-0 rounded-xl border border-white/10 bg-surface-950 px-3 py-2.5 text-xs font-bold text-white">
             ${ACTIVITY_TYPES.filter(type => CARDIO_ACTIVITY_TYPES.has(type.id)).map(type =>
               `<option value="${type.id}" ${type.id === selectedActivityType ? 'selected' : ''}>${type.label}</option>`
             ).join('')}
           </select>
-          <button type="button" onclick="startCardioSession(document.getElementById('manual-cardio-type').value)" class="rounded-xl bg-orange-500 px-3 py-2.5 text-[11px] font-extrabold text-white">▶ Iniciar GPS</button>
+          <button type="button" onclick="startCardioSession(document.getElementById('manual-cardio-type').value)" class="rounded-xl bg-brand text-slate-950 shadow-lg shadow-emerald-500/20 px-3 py-2.5 text-[11px] font-extrabold text-slate-950">▶ Iniciar GPS</button>
         </div>
       </div>` : ''}
     <form onsubmit="saveManualActivityCheckin(event)" class="space-y-3">
@@ -3183,7 +3183,10 @@ function validateWorkoutStoryValues(values) {
   }
 }
 
-function drawRoundedWorkoutPanel(context, x, y, width, height, radius = 12) {
+const PUMP_DISPLAY_FONT = "'Space Grotesk', 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif";
+const PUMP_BODY_FONT = "'Plus Jakarta Sans', system-ui, -apple-system, sans-serif";
+
+function drawRoundedWorkoutPanel(context, x, y, width, height, radius = 20) {
   context.beginPath();
   if (typeof context.roundRect === 'function') {
     context.roundRect(x, y, width, height, radius);
@@ -3195,15 +3198,18 @@ function drawRoundedWorkoutPanel(context, x, y, width, height, radius = 12) {
     context.arcTo(x, y, x + width, y, radius);
     context.closePath();
   }
-  context.fillStyle = 'rgba(12, 15, 20, 0.78)';
+  context.fillStyle = 'rgba(9, 13, 22, 0.82)';
   context.fill();
+  context.lineWidth = 2;
+  context.strokeStyle = 'rgba(0, 212, 138, 0.28)';
+  context.stroke();
 }
 
 function drawWorkoutStoryMetrics(context, values, y) {
   const panelX = 76;
   const panelWidth = 928;
-  const panelHeight = 400;
-  drawRoundedWorkoutPanel(context, panelX, y, panelWidth, panelHeight, 12);
+  const panelHeight = 390;
+  drawRoundedWorkoutPanel(context, panelX, y, panelWidth, panelHeight, 24);
   const cardio = isCardioActivity(values.activityType);
   const metrics = cardio
     ? [
@@ -3222,23 +3228,32 @@ function drawWorkoutStoryMetrics(context, values, y) {
   metrics.forEach(([label, value], index) => {
     const centerX = panelX + (index + 0.5) * panelWidth / metrics.length;
     const columnWidth = panelWidth / metrics.length - 24;
+    if (index > 0) {
+      const dividerX = panelX + index * (panelWidth / metrics.length);
+      context.beginPath();
+      context.moveTo(dividerX, y + 72);
+      context.lineTo(dividerX, y + 250);
+      context.lineWidth = 1.5;
+      context.strokeStyle = 'rgba(255, 255, 255, 0.1)';
+      context.stroke();
+    }
     context.textAlign = 'center';
-    context.fillStyle = '#d1d5db';
-    context.font = '500 24px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-    context.fillText(label, centerX, y + 126, columnWidth);
+    context.fillStyle = '#00d48a';
+    context.font = `700 21px ${PUMP_BODY_FONT}`;
+    context.fillText(label, centerX, y + 116, columnWidth);
     context.fillStyle = '#ffffff';
-    context.shadowColor = 'rgba(0,0,0,0.65)';
+    context.shadowColor = 'rgba(0,0,0,0.6)';
     context.shadowBlur = 12;
-    context.font = '900 58px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-    context.fillText(value, centerX, y + 220, columnWidth);
+    context.font = `700 54px ${PUMP_DISPLAY_FONT}`;
+    context.fillText(value, centerX, y + 206, columnWidth);
     context.shadowColor = 'transparent';
     context.shadowBlur = 0;
   });
   context.textAlign = 'left';
-  drawPumpItSignature(context, panelX + panelWidth - 32, y + panelHeight - 34, 'right', 32);
+  drawPumpItSignature(context, panelX + panelWidth - 36, y + panelHeight - 36, 'right', 32, true);
 }
 
-function drawWorkoutRoute(context, points, x, y, width, height) {
+function drawWorkoutRoute(context, points, x, y, width, height, withBox = true) {
   if (!Array.isArray(points) || points.length < 2) return;
   const validPoints = points
     .filter(point => Array.isArray(point) && point.length === 2 &&
@@ -3253,46 +3268,57 @@ function drawWorkoutRoute(context, points, x, y, width, height) {
   const maxLng = Math.max(...longitudes);
   const latSpan = maxLat - minLat || 0.00001;
   const lngSpan = maxLng - minLng || 0.00001;
-  drawRoundedWorkoutPanel(context, x, y, width, height, 20);
+
+  if (withBox) {
+    drawRoundedWorkoutPanel(context, x, y, width, height, 24);
+  }
+
+  const pad = withBox ? 32 : 18;
+  const scale = Math.min((width - pad * 2) / lngSpan, (height - pad * 2) / latSpan);
+  const drawnW = lngSpan * scale;
+  const drawnH = latSpan * scale;
+  const offsetX = x + (width - drawnW) / 2;
+  const offsetY = y + (height - drawnH) / 2;
+
   context.beginPath();
   validPoints.forEach((point, index) => {
-    const pointX = x + 24 + ((Number(point[1]) - minLng) / lngSpan) * (width - 48);
-    const pointY = y + height - 24 - ((Number(point[0]) - minLat) / latSpan) * (height - 48);
+    const pointX = offsetX + (Number(point[1]) - minLng) * scale;
+    const pointY = offsetY + drawnH - (Number(point[0]) - minLat) * scale;
     if (index === 0) context.moveTo(pointX, pointY);
     else context.lineTo(pointX, pointY);
   });
-  context.strokeStyle = '#fc4c02';
-  context.lineWidth = 8;
+  context.strokeStyle = '#00d48a';
+  context.lineWidth = withBox ? 8 : 9;
   context.lineCap = 'round';
   context.lineJoin = 'round';
-  context.shadowColor = 'rgba(252, 76, 2, 0.65)';
-  context.shadowBlur = 16;
+  context.shadowColor = 'rgba(0, 212, 138, 0.72)';
+  context.shadowBlur = 18;
   context.stroke();
   context.shadowBlur = 0;
-  context.fillStyle = '#ffffff';
+
   const firstPoint = validPoints[0];
   const lastPoint = validPoints[validPoints.length - 1];
-  [[firstPoint, '#00d48a'], [lastPoint, '#fc4c02']].forEach(([point, color]) => {
-    const pointX = x + 24 + ((Number(point[1]) - minLng) / lngSpan) * (width - 48);
-    const pointY = y + height - 24 - ((Number(point[0]) - minLat) / latSpan) * (height - 48);
+  [[firstPoint, '#ffffff', '#00d48a'], [lastPoint, '#00d48a', '#ffffff']].forEach(([point, fill, stroke]) => {
+    const pointX = offsetX + (Number(point[1]) - minLng) * scale;
+    const pointY = offsetY + drawnH - (Number(point[0]) - minLat) * scale;
     context.beginPath();
-    context.arc(pointX, pointY, 12, 0, Math.PI * 2);
-    context.fillStyle = color;
+    context.arc(pointX, pointY, 10, 0, Math.PI * 2);
+    context.fillStyle = fill;
     context.fill();
     context.lineWidth = 4;
-    context.strokeStyle = '#ffffff';
+    context.strokeStyle = stroke;
     context.stroke();
   });
 }
 
-function drawPumpItSignature(context, x, y, align = 'right', fontSize = 34, uppercase = false) {
+function drawPumpItSignature(context, x, y, align = 'right', fontSize = 34, uppercase = true) {
   const iconSize = fontSize + 4;
   const label = uppercase ? 'PUMP IT' : 'Pump It';
-  context.font = `900 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  context.font = `700 ${fontSize}px ${PUMP_DISPLAY_FONT}`;
   const labelWidth = context.measureText(label).width;
   const logoWidth = iconSize + 10 + labelWidth;
   const startX = align === 'right' ? x - logoWidth : align === 'center' ? x - logoWidth / 2 : x;
-  const iconCenterY = y - fontSize * 0.56;
+  const iconCenterY = y - fontSize * 0.36;
 
   context.beginPath();
   context.moveTo(startX + iconSize * 0.64, iconCenterY - iconSize * 0.52);
@@ -3307,7 +3333,7 @@ function drawPumpItSignature(context, x, y, align = 'right', fontSize = 34, uppe
 
   context.textBaseline = 'alphabetic';
   context.textAlign = 'left';
-  context.font = `900 ${fontSize}px system-ui, -apple-system, BlinkMacSystemFont, sans-serif`;
+  context.font = `700 ${fontSize}px ${PUMP_DISPLAY_FONT}`;
   if (uppercase) {
     context.fillStyle = '#ffffff';
     context.fillText('PUMP ', startX + iconSize + 10, y);
@@ -3367,90 +3393,119 @@ async function buildWorkoutPhotoCard(sourceDataUrl, target, templateId, renderTo
     WORKOUT_STORY_HEIGHT
   );
 
-  if (isCardioActivity(values.activityType)) {
-    drawWorkoutRoute(context, values.routePoints, 76, 930, 928, 270);
-  }
+  const cardio = isCardioActivity(values.activityType);
 
   if (templateId === 'complete') {
-    context.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    context.shadowBlur = 12;
-    context.shadowOffsetY = 3;
-    context.textAlign = 'center';
-    context.fillStyle = '#ffffff';
-    context.textBaseline = 'alphabetic';
-    context.font = 'italic 400 28px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-    context.fillText(isCardioActivity(values.activityType) ? 'Cardio do dia' : 'Treino do dia', WORKOUT_STORY_WIDTH / 2, 1240);
-    context.shadowColor = 'rgba(0,0,0,0.65)';
-    context.shadowBlur = 16;
-    drawCenteredWorkoutText(context, values.workoutName, WORKOUT_STORY_WIDTH / 2, 1330, 960, 64);
-    context.shadowColor = 'transparent';
-    context.shadowBlur = 0;
-    context.shadowOffsetY = 0;
-    drawWorkoutStoryMetrics(context, values, 1390);
-  } else if (templateId === 'metrics') {
-    drawWorkoutStoryMetrics(context, values, 1450);
-  } else if (templateId === 'minimal' && isCardioActivity(values.activityType)) {
-    context.shadowColor = 'rgba(0,0,0,0.65)';
-    context.shadowBlur = 12;
-    drawCenteredWorkoutText(context, values.workoutName, WORKOUT_STORY_WIDTH / 2, 1330, 960, 64);
-    context.shadowColor = 'transparent';
-    context.shadowBlur = 0;
-    drawWorkoutStoryMetrics(context, values, 1390);
-  } else if (templateId === 'minimal') {
-    drawRoundedWorkoutPanel(context, 90, 1390, 900, 410, 12);
-    context.textAlign = 'center';
-    context.fillStyle = '#ffffff';
-    context.textBaseline = 'alphabetic';
-    context.font = 'italic 400 30px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-    context.fillText(isCardioActivity(values.activityType) ? 'Cardio do dia' : 'Treino do dia', WORKOUT_STORY_WIDTH / 2, 1505);
-    context.shadowColor = 'rgba(0, 0, 0, 0.55)';
-    context.shadowBlur = 16;
-    drawCenteredWorkoutText(context, values.workoutName, WORKOUT_STORY_WIDTH / 2, 1630, 820, 72);
-    context.shadowColor = 'transparent';
-    context.shadowBlur = 0;
-    drawPumpItSignature(context, WORKOUT_STORY_WIDTH / 2, 1740, 'center', 36);
-  } else if (templateId === 'strava') {
-    const gradient = context.createLinearGradient(0, 1248, 0, WORKOUT_STORY_HEIGHT);
-    gradient.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    gradient.addColorStop(1, 'rgba(0, 0, 0, 0.78)');
+    const gradient = context.createLinearGradient(0, 880, 0, WORKOUT_STORY_HEIGHT);
+    gradient.addColorStop(0, 'rgba(9, 13, 22, 0)');
+    gradient.addColorStop(1, 'rgba(9, 13, 22, 0.72)');
     context.fillStyle = gradient;
-    context.fillRect(0, 1248, WORKOUT_STORY_WIDTH, WORKOUT_STORY_HEIGHT - 1248);
+    context.fillRect(0, 880, WORKOUT_STORY_WIDTH, WORKOUT_STORY_HEIGHT - 880);
 
-    drawPumpItSignature(context, 76, 1370, 'left', 40, true);
-    context.shadowColor = 'rgba(0,0,0,0.65)';
-    context.shadowBlur = 12;
-    drawFittedWorkoutText(context, values.workoutName, 76, 1490, 928, 66);
+    if (cardio) {
+      drawWorkoutRoute(context, values.routePoints, 76, 890, 928, 280, true);
+    }
+
+    context.textAlign = 'center';
+    context.textBaseline = 'alphabetic';
+    context.fillStyle = '#00d48a';
+    context.font = `800 24px ${PUMP_BODY_FONT}`;
+    context.fillText(cardio ? 'CARDIO DO DIA' : 'TREINO DO DIA', WORKOUT_STORY_WIDTH / 2, 1245);
+    context.shadowColor = 'rgba(0,0,0,0.7)';
+    context.shadowBlur = 16;
+    context.fillStyle = '#ffffff';
+    drawCenteredWorkoutText(context, values.workoutName, WORKOUT_STORY_WIDTH / 2, 1332, 940, 68);
+    context.shadowColor = 'transparent';
+    context.shadowBlur = 0;
+    drawWorkoutStoryMetrics(context, values, 1395);
+  } else if (templateId === 'metrics') {
+    if (cardio) {
+      drawWorkoutRoute(context, values.routePoints, 76, 1110, 928, 290, true);
+    }
+    drawWorkoutStoryMetrics(context, values, 1450);
+  } else if (templateId === 'minimal') {
+    if (cardio) {
+      drawWorkoutRoute(context, values.routePoints, 90, 1060, 900, 290, false);
+    }
+    drawRoundedWorkoutPanel(context, 90, 1390, 900, 410, 24);
+    context.textAlign = 'center';
+    context.textBaseline = 'alphabetic';
+    context.fillStyle = '#00d48a';
+    context.font = `800 24px ${PUMP_BODY_FONT}`;
+    context.fillText(cardio ? 'CARDIO DO DIA' : 'TREINO DO DIA', WORKOUT_STORY_WIDTH / 2, 1495);
+    context.shadowColor = 'rgba(0, 0, 0, 0.55)';
+    context.shadowBlur = 16;
+    context.fillStyle = '#ffffff';
+    drawCenteredWorkoutText(context, values.workoutName, WORKOUT_STORY_WIDTH / 2, 1615, 820, 74);
+    context.shadowColor = 'transparent';
+    context.shadowBlur = 0;
+    drawPumpItSignature(context, WORKOUT_STORY_WIDTH / 2, 1735, 'center', 36, true);
+  } else if (templateId === 'strava') {
+    // Template Transparente Pump-It (sem caixa, estilo editorial vertical limpo)
+    const gradient = context.createLinearGradient(0, 760, 0, WORKOUT_STORY_HEIGHT);
+    gradient.addColorStop(0, 'rgba(9, 13, 22, 0)');
+    gradient.addColorStop(0.55, 'rgba(9, 13, 22, 0.45)');
+    gradient.addColorStop(1, 'rgba(9, 13, 22, 0.84)');
+    context.fillStyle = gradient;
+    context.fillRect(0, 760, WORKOUT_STORY_WIDTH, WORKOUT_STORY_HEIGHT - 760);
+
+    context.textAlign = 'center';
+    context.textBaseline = 'alphabetic';
+    context.fillStyle = '#00d48a';
+    context.font = `800 24px ${PUMP_BODY_FONT}`;
+    context.fillText(cardio ? getActivityTypeLabel(values.activityType).toUpperCase() : 'TREINO DO DIA', WORKOUT_STORY_WIDTH / 2, 920);
+
+    context.shadowColor = 'rgba(0, 0, 0, 0.72)';
+    context.shadowBlur = 16;
+    context.fillStyle = '#ffffff';
+    drawCenteredWorkoutText(context, values.workoutName, WORKOUT_STORY_WIDTH / 2, 1002, 920, 66);
     context.shadowColor = 'transparent';
     context.shadowBlur = 0;
 
-    const metrics = isCardioActivity(values.activityType)
-      ? [
-          ['DISTÂNCIA', `${Number(values.distanceKm || 0).toFixed(2).replace('.', ',')} km`],
-          ['PACE', formatCardioPace(values.distanceKm, values.durationSeconds)],
-          ['VEL. MÉDIA', formatCardioSpeed(values.distanceKm, values.durationSeconds)],
-          ['TEMPO', formatWorkoutStoryDuration(values.durationSeconds)]
-        ]
-      : [
-          ['DURAÇÃO', formatWorkoutStoryDuration(values.durationSeconds)],
-          ['VOLUME', `${formatWorkoutCardNumber(values.totalVolume)}kg`],
-          ['SÉRIES', `${formatWorkoutCardNumber(values.totalWorkingDone)}x`]
-        ];
-    const columnWidth = 928 / metrics.length;
-    metrics.forEach(([label, value], index) => {
-      const centerX = 76 + columnWidth * (index + 0.5);
-      context.textAlign = 'center';
-      context.textBaseline = 'alphabetic';
-      context.fillStyle = '#cbd5e1';
-      context.font = '500 24px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-      context.fillText(label, centerX, 1658, columnWidth - 20);
-      context.fillStyle = '#ffffff';
-      context.shadowColor = 'rgba(0,0,0,0.65)';
-      context.shadowBlur = 12;
-      context.font = '900 58px system-ui, -apple-system, BlinkMacSystemFont, sans-serif';
-      context.fillText(value, centerX, 1758, columnWidth - 20);
-      context.shadowColor = 'transparent';
-      context.shadowBlur = 0;
-    });
+    if (cardio) {
+      const stackMetrics = [
+        ['DISTÂNCIA', `${Number(values.distanceKm || 0).toFixed(2).replace('.', ',')} km`],
+        ['PACE • VELOCIDADE', `${formatCardioPace(values.distanceKm, values.durationSeconds)}  •  ${formatCardioSpeed(values.distanceKm, values.durationSeconds)}`],
+        ['TEMPO', formatWorkoutStoryDuration(values.durationSeconds)]
+      ];
+      stackMetrics.forEach(([label, value], index) => {
+        const baseY = 1130 + index * 145;
+        context.textAlign = 'center';
+        context.fillStyle = '#cbd5e1';
+        context.font = `600 26px ${PUMP_BODY_FONT}`;
+        context.fillText(label, WORKOUT_STORY_WIDTH / 2, baseY);
+        context.fillStyle = '#ffffff';
+        context.shadowColor = 'rgba(0, 0, 0, 0.72)';
+        context.shadowBlur = 16;
+        context.font = `700 72px ${PUMP_DISPLAY_FONT}`;
+        context.fillText(value, WORKOUT_STORY_WIDTH / 2, baseY + 74, 920);
+        context.shadowColor = 'transparent';
+        context.shadowBlur = 0;
+      });
+      drawWorkoutRoute(context, values.routePoints, 310, 1545, 460, 210, false);
+    } else {
+      const stackMetrics = [
+        ['DURAÇÃO', formatWorkoutStoryDuration(values.durationSeconds)],
+        ['VOLUME TOTAL', `${formatWorkoutCardNumber(values.totalVolume)} kg`],
+        ['SÉRIES CONCLUÍDAS', `${formatWorkoutCardNumber(values.totalWorkingDone)}x`]
+      ];
+      stackMetrics.forEach(([label, value], index) => {
+        const baseY = 1155 + index * 175;
+        context.textAlign = 'center';
+        context.fillStyle = '#cbd5e1';
+        context.font = `600 26px ${PUMP_BODY_FONT}`;
+        context.fillText(label, WORKOUT_STORY_WIDTH / 2, baseY);
+        context.fillStyle = '#ffffff';
+        context.shadowColor = 'rgba(0, 0, 0, 0.72)';
+        context.shadowBlur = 16;
+        context.font = `700 78px ${PUMP_DISPLAY_FONT}`;
+        context.fillText(value, WORKOUT_STORY_WIDTH / 2, baseY + 80, 920);
+        context.shadowColor = 'transparent';
+        context.shadowBlur = 0;
+      });
+    }
+
+    drawPumpItSignature(context, WORKOUT_STORY_WIDTH / 2, 1835, 'center', 42, true);
     context.textAlign = 'left';
   }
 
