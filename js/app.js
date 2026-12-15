@@ -5131,26 +5131,30 @@ function renderFichasView() {
           const isIndividual = split.owner && split.owner !== 'shared';
           const isToday = split.scheduleDay === new Date().getDay();
           return `
-            <div class="glass-card rounded-3xl p-4">
-              <div class="flex items-center justify-between gap-2 pb-3 mb-3 border-b subtle-border">
-                <div>
-                  <div class="flex items-center gap-2">
-                    <h3 class="font-display text-lg font-black text-white">${escapeHtml(split.name)}</h3>
-                    <span class="text-[10px] px-2 py-0.5 rounded-full font-bold ${isIndividual ? 'bg-brand/15 text-brand' : 'bg-surface-850 text-slate-400'}">
-                      ${isIndividual ? `Somente ${profile.name}` : 'Compartilhada'}
-                    </span>
+            <div class="glass-card rounded-3xl p-4 overflow-hidden">
+              <div class="pb-3 mb-3 border-b subtle-border space-y-2.5">
+                <div class="flex items-start justify-between gap-2">
+                  <div class="min-w-0 flex-1">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                      <h3 class="font-display text-lg font-black text-white break-words">${escapeHtml(split.name)}</h3>
+                      <span class="shrink-0 text-[10px] px-2 py-0.5 rounded-full font-bold ${isIndividual ? 'bg-brand/15 text-brand' : 'bg-surface-850 text-slate-400'}">
+                        ${isIndividual ? `Somente ${profile.name}` : 'Compartilhada'}
+                      </span>
+                    </div>
+                    <span class="block mt-0.5 text-[11px] text-slate-400">${split.exercises.length} exercícios</span>
+                    ${(split.focusGroups || []).length ? `
+                      <p class="mt-1 text-[10px] text-brand leading-snug">${escapeHtml(split.focusGroups.map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group).join(' • '))}</p>
+                    ` : ''}
                   </div>
-                  <span class="text-[11px] text-slate-400">${split.exercises.length} exercícios</span>
-                  ${(split.focusGroups || []).length ? `
-                    <p class="mt-1 text-[10px] text-brand">${escapeHtml(split.focusGroups.map(group => MUSCLE_FOCUS_OPTIONS.find(option => option.id === group)?.label || group).join(' • '))}</p>
-                  ` : ''}
+                  <div class="flex shrink-0 items-center gap-1">
+                    <button type="button" onclick="moveWorkoutSplit('${escapeAttr(split.id)}', -1)" ${splitIndex === 0 ? 'disabled' : ''} aria-label="Mover ${escapeAttr(split.name)} para cima" class="h-8 w-8 flex items-center justify-center rounded-md bg-surface-850 text-xs font-bold text-slate-200 disabled:opacity-30">↑</button>
+                    <button type="button" onclick="moveWorkoutSplit('${escapeAttr(split.id)}', 1)" ${splitIndex === visibleSplits.length - 1 ? 'disabled' : ''} aria-label="Mover ${escapeAttr(split.name)} para baixo" class="h-8 w-8 flex items-center justify-center rounded-md bg-surface-850 text-xs font-bold text-slate-200 disabled:opacity-30">↓</button>
+                  </div>
                 </div>
-                <div class="flex items-center gap-1.5">
-                  <button type="button" onclick="moveWorkoutSplit('${escapeAttr(split.id)}', -1)" ${splitIndex === 0 ? 'disabled' : ''} aria-label="Mover ${escapeAttr(split.name)} para cima" class="rounded-full bg-surface-850 px-2.5 py-1.5 text-xs font-bold text-slate-200 disabled:opacity-30">↑</button>
-                  <button type="button" onclick="moveWorkoutSplit('${escapeAttr(split.id)}', 1)" ${splitIndex === visibleSplits.length - 1 ? 'disabled' : ''} aria-label="Mover ${escapeAttr(split.name)} para baixo" class="rounded-full bg-surface-850 px-2.5 py-1.5 text-xs font-bold text-slate-200 disabled:opacity-30">↓</button>
-                  <button onclick="openExerciseFormModal('${split.id}')" class="px-3 py-1.5 rounded-full bg-brand/15 text-brand text-xs font-extrabold">+ Exercício</button>
-                  <button onclick="openSplitFormModal('${split.id}')" class="p-2 rounded-full bg-surface-850 text-slate-300 text-xs">✎</button>
-                  <button onclick="confirmDeleteSplit('${escapeAttr(split.id)}')" aria-label="Excluir ficha ${escapeAttr(split.name)}" class="rounded-full bg-rose-500/10 px-3 py-1.5 text-rose-300 text-[11px] font-bold">Excluir</button>
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button onclick="openExerciseFormModal('${split.id}')" class="flex-1 min-w-[115px] px-3 py-2 rounded-md bg-brand/15 text-brand text-xs font-extrabold text-center">+ Exercício</button>
+                  <button onclick="openSplitFormModal('${split.id}')" aria-label="Editar ficha ${escapeAttr(split.name)}" class="px-3 py-2 rounded-md bg-surface-850 text-slate-200 text-xs font-bold">✎ Editar</button>
+                  <button onclick="confirmDeleteSplit('${escapeAttr(split.id)}')" aria-label="Excluir ficha ${escapeAttr(split.name)}" class="px-3 py-2 rounded-md bg-rose-500/10 text-rose-300 text-xs font-bold">Excluir</button>
                 </div>
               </div>
 
