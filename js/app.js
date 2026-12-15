@@ -122,6 +122,11 @@ let profileAvatarError = '';
 let profileAvatarCompressing = false;
 
 let aiLoading = false;
+const MEAL_CHAT_KEY = "pumpit_meal_chat_v1";
+let mealChatTurns = (() => { try { return JSON.parse(localStorage.getItem(MEAL_CHAT_KEY) || "[]"); } catch { return []; } })();
+let pendingMealPhoto = null;
+function saveMealChat() { try { localStorage.setItem(MEAL_CHAT_KEY, JSON.stringify(mealChatTurns.slice(-12).map(({ role, text, analysis }) => ({ role, text, analysis })))); } catch {} }
+
 let lastPhotoAnalysis = mealChatTurns.slice().reverse().find(t => t.analysis)?.analysis || null;
 let lastPhotoPreview = null;
 let publicWorkoutCheckins = [];
@@ -5130,11 +5135,6 @@ function compressMealImage(file, maxSide = 1024, quality = 0.82) {
     reader.readAsDataURL(file);
   });
 }
-
-const MEAL_CHAT_KEY = "pumpit_meal_chat_v1";
-let mealChatTurns = (() => { try { return JSON.parse(localStorage.getItem(MEAL_CHAT_KEY) || "[]"); } catch { return []; } })();
-let pendingMealPhoto = null;
-function saveMealChat() { try { localStorage.setItem(MEAL_CHAT_KEY, JSON.stringify(mealChatTurns.slice(-12).map(({ role, text, analysis }) => ({ role, text, analysis })))); } catch {} }
 
 function clearMealChat() { mealChatTurns = []; saveMealChat(); pendingMealPhoto = null; lastPhotoAnalysis = null; lastPhotoPreview = null; renderApp(); }
 
