@@ -1650,9 +1650,14 @@ function renderWorkoutPhotoControls(target) {
     <div id="${target}-photo-preview" class="mx-auto mt-3 w-full max-w-[280px] overflow-hidden rounded-2xl bg-surface-950" style="aspect-ratio:9/16;max-height:60vh"></div>
     <p id="${target}-photo-status" class="mt-2 text-center text-[11px] text-slate-400">Prévia vertical 9:16 do card.</p>
     <p id="${target}-photo-error" role="alert" class="mt-2 hidden text-xs text-rose-300"></p>
-    <button id="${saveButtonId}" type="button" onclick="saveWorkoutPhotoToDevice('${target}')" disabled class="mt-3 w-full rounded-full bg-surface-850 py-2.5 text-xs font-bold text-white disabled:opacity-40">
-      Salvar no Celular
-    </button>
+    <div class="mt-3 grid grid-cols-2 gap-2">
+      <button id="${saveButtonId}" type="button" onclick="saveWorkoutPhotoToDevice('${target}', 'download')" disabled class="rounded-full bg-brand py-2.5 px-3 text-xs font-extrabold text-slate-950 disabled:opacity-40">
+        Baixar na Galeria
+      </button>
+      <button id="${target}-share-card" type="button" onclick="saveWorkoutPhotoToDevice('${target}', 'share')" disabled class="rounded-full bg-surface-850 py-2.5 px-3 text-xs font-bold text-white disabled:opacity-40">
+        Compartilhar
+      </button>
+    </div>
     ${isManual ? '<p class="mt-2 text-center text-[10px] text-slate-500">A imagem do card será salva junto com a atividade.</p>' : ''}
   `;
 }
@@ -1942,7 +1947,7 @@ async function handleManualActivityPhoto(event) {
   if (status) status.textContent = 'Comprimindo foto...';
 
   try {
-    manualActivityPhotoSourceDataUrl = await compressWorkoutCheckinPhoto(file, MAX_CHECKIN_PHOTO_DATA_URL_LENGTH);
+    manualActivityPhotoSourceDataUrl = await prepareHighResWorkoutPhotoSource(file);
     manualActivityPhotoCompressing = false;
     await queueWorkoutPhotoRender('', 'manual-activity', true);
     if (!manualActivityPhotoDataUrl) throw new Error('Não foi possível gerar a prévia do card.');
@@ -3055,6 +3060,30 @@ function loadWorkoutCheckinDataUrl(dataUrl) {
   });
 }
 
+async function prepareHighResWorkoutPhotoSource(file) {
+  if (file.type && !file.type.startsWith('image/')) throw new Error('Selecione um arquivo de imagem.');
+  const image = await loadWorkoutCheckinImage(file);
+  const originalWidth = image.width || image.naturalWidth;
+  const originalHeight = image.height || image.naturalHeight;
+  if (!originalWidth || !originalHeight) throw new Error('A imagem selecionada está inválida.');
+
+  try {
+    const maxDimension = 2160;
+    const scale = Math.min(1, maxDimension / Math.max(originalWidth, originalHeight));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(originalWidth * scale));
+    canvas.height = Math.max(1, Math.round(originalHeight * scale));
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Este navegador não permite processar a imagem.');
+    context.imageSmoothingEnabled = true;
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/jpeg', 0.95);
+  } finally {
+    if (typeof image.close === 'function') image.close();
+  }
+}
+
 async function compressWorkoutCheckinPhoto(file, maxLength = MAX_CHECKIN_PHOTO_DATA_URL_LENGTH) {
   if (file.type && !file.type.startsWith('image/')) throw new Error('Selecione um arquivo de imagem.');
 
@@ -3536,6 +3565,8 @@ function updateWorkoutCardButtons(target = 'workout') {
     !(target === 'manual-activity' ? manualActivityPhotoCompressing : workoutCheckinPhotoCompressing);
   const saveButton = document.getElementById(`${target}-save-card`);
   if (saveButton) saveButton.disabled = !ready;
+  const shareButton = document.getElementById(`${target}-share-card`);
+  if (shareButton) shareButton.disabled = !ready;
   if (target === 'workout') {
     const publishButton = document.getElementById('workout-publish-card');
     if (publishButton) {
@@ -3555,7 +3586,7 @@ async function renderWorkoutPhotoTemplate(target, requestId, previousOutput) {
   try {
     const canvas = await buildWorkoutPhotoCard(sourceDataUrl, target, pendingWorkoutPhotoTemplate, requestId);
     if (!canvas || requestId !== workoutPhotoRenderRequestId) return;
-    const card = canvas.toDataURL('image/jpeg', 0.92);
+    const card = canvas.toDataURL('image/jpeg', 0.96);
     setWorkoutStoryOutput(target, card);
     renderWorkoutStoryPreview(target, card);
     if (status) status.textContent = `Prévia 9:16 em alta resolução (${(card.length / 1024).toFixed(1)} KB).`;
@@ -3634,7 +3665,7 @@ async function handleWorkoutCheckinPhoto(event) {
   updateWorkoutCardButtons('workout');
 
   try {
-    pendingWorkoutPhotoSource = await compressWorkoutCheckinPhoto(file, MAX_CHECKIN_PHOTO_DATA_URL_LENGTH);
+    pendingWorkoutPhotoSource = await prepareHighResWorkoutPhotoSource(file);
     setWorkoutStoryBusy('workout', false);
     await queueWorkoutPhotoRender('', 'workout', true);
   } catch (compressionError) {
@@ -3691,7 +3722,7 @@ function getWorkoutStoryFileName(values) {
   return `pump-it-${dateKey}-${workoutName || 'treino'}.jpg`;
 }
 
-async function saveWorkoutPhotoToDevice(target) {
+async function saveWorkoutPhotoToDevice(target, mode = 'download') {
   const sourceDataUrl = getWorkoutStorySource(target);
   if (!sourceDataUrl || (target === 'manual-activity' ? manualActivityPhotoCompressing : workoutCheckinPhotoCompressing)) return;
   const error = document.getElementById(`${target}-photo-error`);
@@ -3706,37 +3737,37 @@ async function saveWorkoutPhotoToDevice(target) {
       workoutPhotoRenderRequestId
     );
     if (!canvas) return;
-    const blob = workoutStoryBlob(canvas.toDataURL('image/jpeg', 0.92));
-    const canShareFile = typeof File === 'function' && navigator.share;
-    const file = canShareFile
-      ? new File([blob], getWorkoutStoryFileName(values), { type: 'image/jpeg' })
-      : null;
-    const canShareFiles = canShareFile &&
-      (!navigator.canShare || navigator.canShare({ files: [file] }));
-    if (canShareFiles) {
-      try {
-        await navigator.share({
-          files: [file],
-          title: `${values.workoutName} • Pump It`,
-          text: `${values.workoutName} • ${formatWorkoutCardNumber(values.totalVolume)}kg`
-        });
-        if (status) status.textContent = 'Card pronto para salvar ou compartilhar.';
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.96);
+    const blob = workoutStoryBlob(dataUrl);
+    const fileName = getWorkoutStoryFileName(values);
+
+    if (mode === 'share') {
+      const canShareFile = typeof File === 'function' && navigator.share;
+      const file = canShareFile ? new File([blob], fileName, { type: 'image/jpeg' }) : null;
+      const canShareFiles = canShareFile && (!navigator.canShare || navigator.canShare({ files: [file] }));
+      if (canShareFiles) {
+        await navigator.share({ files: [file] });
+        if (status) status.textContent = 'Card compartilhado em alta definição.';
         showToast('Card compartilhado!', 'success');
         return;
-      } catch (shareError) {
-        if (shareError.name === 'AbortError') return;
-        console.warn('Compartilhamento de arquivo indisponível; baixando o card:', shareError);
       }
+      showToast('Compartilhamento direto indisponível; baixando imagem...', 'info');
     }
 
     const objectUrl = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = objectUrl;
-    link.download = getWorkoutStoryFileName(values);
+    link.download = fileName;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
     link.click();
-    setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-    if (status) status.textContent = 'Card em alta resolução baixado.';
-    showToast('Card salvo no dispositivo!', 'success');
+    setTimeout(() => {
+      document.body.removeChild(link);
+      URL.revokeObjectURL(objectUrl);
+    }, 2500);
+    if (status) status.textContent = 'Imagem HD salva nos Downloads / Galeria.';
+    showToast('Imagem baixada para a galeria!', 'success');
   } catch (saveError) {
     if (saveError.name === 'AbortError') return;
     console.error('Erro ao exportar o card do treino:', saveError);
