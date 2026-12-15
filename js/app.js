@@ -4742,7 +4742,7 @@ async function handleWorkoutImageImport(event) {
     const response = await callGeminiApi(apiKey, {
       contents: [{ parts: [{ text: prompt }, ...imageParts] }],
       generationConfig: { responseMimeType: 'application/json' }
-    }, 2, 'gemini-2.5-flash');
+    }, 2, 'gemini-3.5-flash-lite');
     const rawText = response?.candidates?.[0]?.content?.parts
       ?.map(part => part.text || '')
       .join('')
@@ -5142,7 +5142,7 @@ async function handleMealPhotoUpload(event) {
     const { dataUrl, mimeType } = await compressMealImage(file);
     lastPhotoPreview = dataUrl; renderApp();
     const payload = { contents: [{ parts: [{ text: "Analise esta refeicao em pt-BR (alimentos, porcoes, kcal, proteina, carbo, gordura e feedback curto)." }, { inlineData: { mimeType, data: dataUrl.split(",")[1] } }] }], generationConfig: { responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { mealName: { type: "STRING" }, items: { type: "ARRAY", items: { type: "STRING" } }, calories: { type: "NUMBER" }, protein: { type: "NUMBER" }, carbs: { type: "NUMBER" }, fat: { type: "NUMBER" }, feedback: { type: "STRING" } }, required: ["mealName", "items", "calories", "protein", "carbs", "fat", "feedback"] } } };
-    const result = await callGeminiApi(apiKey, payload, 1, "gemini-2.5-flash");
+    const result = await callGeminiApi(apiKey, payload, 1, "gemini-3.5-flash-lite");
     lastPhotoAnalysis = parseAiJson(result?.candidates?.[0]?.content?.parts?.[0]?.text);
     showToast("Refeicao analisada pela IA!", "success");
   } catch (err) { showToast("Erro IA: " + (err?.message || "verifique sua chave."), "error"); }

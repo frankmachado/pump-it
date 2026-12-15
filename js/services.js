@@ -440,7 +440,7 @@ export async function syncPullLegacyFirebase(firebaseUrl, user) {
   return await res.json();
 }
 
-export async function callGeminiApi(apiKey, payload, maxRetries = 1, model = "gemini-2.5-flash") {
+export async function callGeminiApi(apiKey, payload, maxRetries = 1, model = "gemini-3.5-flash-lite") {
   const cleanKey = (apiKey || "").trim();
   if (!cleanKey) throw new Error("Informe uma Gemini API Key na aba Config.");
   const apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(cleanKey);
