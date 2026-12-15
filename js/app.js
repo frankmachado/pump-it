@@ -641,9 +641,7 @@ let timerState = {
 
 let touchStartX = null;
 let touchStartY = null;
-let touchStartCardIndex = null;
 let touchStartSplitId = null;
-let touchStartCard = null;
 let cloudSyncInProgress = false;
 let cloudPushPending = false;
 let cloudPushRequired = false;
@@ -2471,7 +2469,9 @@ function setActiveCardIndex(splitId, value, reason = 'unknown') {
 
 function getSplitCardIndex(splitId, totalEx) {
   if (!splitId || totalEx <= 0) return 0;
-  const raw = activeCardIndexBySplit[splitId] ?? 0;
+  const raw = activeCardIndexBySplit[splitId] ?? (
+    splitId === appConfig.selectedSplitId ? appConfig.activeExerciseIndex : 0
+  );
   const idx = Math.max(0, Math.min(totalEx - 1, Math.trunc(Number(raw) || 0)));
   activeCardIndexBySplit[splitId] = idx;
   return idx;
@@ -2491,7 +2491,7 @@ function setWorkoutViewMode(mode) {
   renderApp();
 }
 
-function navigateExerciseCard(delta, ev, sourceIndex, sourceSplitId, originCard) {
+function navigateExerciseCard(delta, ev, sourceSplitId) {
   if (ev) {
     if (typeof ev.preventDefault === "function") ev.preventDefault();
     if (typeof ev.stopPropagation === "function") ev.stopPropagation();
@@ -2501,38 +2501,16 @@ function navigateExerciseCard(delta, ev, sourceIndex, sourceSplitId, originCard)
   if (sourceSplitId && sourceSplitId !== split.id) return;
 
   const total = split.exercises.length;
-  const sourceCard = originCard || ev?.currentTarget?.closest?.("[data-card-index][data-split-id]");
-  let current = getSplitCardIndex(split.id, total);
-
-  if (sourceCard && sourceCard.isConnected) {
-    const cardIndex = Number(sourceCard.dataset.cardIndex);
-    if (sourceCard.dataset.splitId === split.id && Number.isInteger(cardIndex) && cardIndex >= 0 && cardIndex < total) {
-      current = cardIndex;
-    }
-  } else if (sourceIndex !== undefined && Number.isInteger(Number(sourceIndex))) {
-    const parsedIdx = Number(sourceIndex);
-    if (parsedIdx >= 0 && parsedIdx < total) current = parsedIdx;
-  }
-
-  if (document.activeElement && typeof document.activeElement.blur === "function") {
-    document.activeElement.blur();
-  }
-
+  const current = getSplitCardIndex(split.id, total);
   const step = Math.trunc(Number(delta) || 0);
   const next = ((current + step) % total + total) % total;
   setActiveCardIndex(split.id, next, "navigate/button-or-swipe");
   appConfig.activeExerciseIndex = next;
+  if (document.activeElement && typeof document.activeElement.blur === "function") {
+    document.activeElement.blur();
+  }
+  savePersistedState(appData, appConfig);
   renderApp();
-
-  requestAnimationFrame(() => {
-    const newCard = document.querySelector("[data-card-index][data-split-id]");
-    if (newCard) {
-      const rect = newCard.getBoundingClientRect();
-      if (rect.top < 0 || rect.top > window.innerHeight * 0.65) {
-        newCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      }
-    }
-  });
 }
 
 function goToExerciseCard(index) {
@@ -4071,12 +4049,11 @@ function renderTreinarView() {
       <div
         ontouchstart="handleCardTouchStart(event)"
         ontouchend="handleCardTouchEnd(event)"
-        data-card-index="${safeIdx}"
         data-split-id="${escapeAttr(split.id)}"
         class="glass-card rounded-3xl p-4 min-h-[380px] flex flex-col fade-in touch-pan-y"
       >
         <div class="flex items-center justify-between gap-2 pb-3 mb-3 border-b subtle-border">
-          <button type="button" onclick="navigateExerciseCard(-1, event, ${safeIdx}, '${escapeAttr(split.id)}')" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
+          <button type="button" onclick="navigateExerciseCard(-1, event, '${escapeAttr(split.id)}')" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
 
           <div class="text-center min-w-0 flex-1">
             <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Exercício ${safeIdx + 1} de ${totalEx}</span>
@@ -4086,12 +4063,12 @@ function renderTreinarView() {
             </div>
           </div>
 
-          <button type="button" onclick="navigateExerciseCard(1, event, ${safeIdx}, '${escapeAttr(split.id)}')" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">→</button>
+          <button type="button" onclick="navigateExerciseCard(1, event, '${escapeAttr(split.id)}')" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">→</button>
         </div>
 
         <div class="workout-card-navigation mb-3 flex items-center justify-between gap-2">
-          <button type="button" onclick="navigateExerciseCard(-1, event, ${safeIdx}, '${escapeAttr(split.id)}')" class="whitespace-nowrap px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-xs font-bold text-slate-300">← Anterior</button>
-          <button type="button" onclick="navigateExerciseCard(1, event, ${safeIdx}, '${escapeAttr(split.id)}')" class="whitespace-nowrap px-3.5 py-2 rounded-full bg-brand/15 hover:bg-brand/25 text-xs font-extrabold text-brand">Próximo →</button>
+          <button type="button" onclick="navigateExerciseCard(-1, event, '${escapeAttr(split.id)}')" class="whitespace-nowrap px-3.5 py-2 rounded-full bg-surface-850 hover:bg-surface-800 text-xs font-bold text-slate-300">← Anterior</button>
+          <button type="button" onclick="navigateExerciseCard(1, event, '${escapeAttr(split.id)}')" class="whitespace-nowrap px-3.5 py-2 rounded-full bg-brand/15 hover:bg-brand/25 text-xs font-extrabold text-brand">Próximo →</button>
         </div>
 
         <div class="flex items-center justify-between gap-2 mb-3">
@@ -6446,29 +6423,21 @@ function renderConfigView() {
 function handleCardTouchStart(e) {
   touchStartX = null;
   touchStartY = null;
-  touchStartCardIndex = null;
   touchStartSplitId = null;
-  touchStartCard = null;
   if (!e.touches || e.touches.length !== 1) return;
   if (e.target?.closest('button, input, select, textarea, a')) return;
   touchStartX = e.touches[0].clientX;
   touchStartY = e.touches[0].clientY;
-  touchStartCardIndex = Number(e.currentTarget?.dataset.cardIndex);
   touchStartSplitId = e.currentTarget?.dataset.splitId || null;
-  touchStartCard = e.currentTarget;
 }
 
 function handleCardTouchEnd(e) {
   const startX = touchStartX;
   const startY = touchStartY;
-  const sourceIndex = touchStartCardIndex;
   const sourceSplitId = touchStartSplitId;
-  const sourceCard = touchStartCard;
   touchStartX = null;
   touchStartY = null;
-  touchStartCardIndex = null;
   touchStartSplitId = null;
-  touchStartCard = null;
   if (startX === null || startY === null) return;
   if (e.target && e.target.closest('button, input, select, textarea, a')) return;
   if (!e.changedTouches || e.changedTouches.length !== 1) return;
@@ -6476,7 +6445,7 @@ function handleCardTouchEnd(e) {
   const dy = e.changedTouches[0].clientY - startY;
   if (Math.abs(dx) > 55 && Math.abs(dx) > Math.abs(dy) * 1.4) {
     if (e.cancelable) e.preventDefault();
-    navigateExerciseCard(dx < 0 ? 1 : -1, null, sourceIndex, sourceSplitId, sourceCard);
+    navigateExerciseCard(dx < 0 ? 1 : -1, null, sourceSplitId);
   }
 }
 
