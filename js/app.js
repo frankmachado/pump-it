@@ -4540,7 +4540,7 @@ function getWeeklyWorkoutSequence(splits = getVisibleSplits()) {
       .map(({ day }) => saved.find(entry => entry.day === day))
       .filter(entry => entry?.splitId && entry.splitId !== 'free')
       .map(entry => splitById.get(entry.splitId));
-    if (scheduled.length === 5 && scheduled.every(Boolean) && new Set(scheduled.map(split => split.id)).size === 5) {
+    if (scheduled.length > 0 && scheduled.every(Boolean)) {
       return scheduled;
     }
   }
@@ -4564,7 +4564,7 @@ function getProfileWeeklySchedule() {
 function validateWeeklyPlan(schedule, splits) {
   const workoutDays = schedule.filter(entry => entry.splitId && entry.splitId !== 'free');
   const freeDays = schedule.filter(entry => entry.splitId === 'free');
-  if (schedule.some(entry => !entry.splitId) || workoutDays.length !== 5 || freeDays.length !== 2) {
+  if (schedule.some(entry => !entry.splitId)) {
     return { error: 'Escolha uma ficha para 5 dias e deixe exatamente 2 dias livres.', warnings: [] };
   }
   if (splits.length < 5) {
