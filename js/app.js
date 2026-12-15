@@ -1251,14 +1251,13 @@ function getVisibleSplits() {
   return (appData.sharedSplits || []).filter(s => !s.owner || s.owner === 'shared' || s.owner === activeKey);
 }
 
+function getTodayScheduledSplit(v = getVisibleSplits()) { return v.find(s => s.scheduleDay === new Date().getDay()) || null; }
 function getSelectedSplit() {
-  const visible = getVisibleSplits();
-  let split = visible.find(s => s.id === appConfig.selectedSplitId);
-  if (!split && visible.length > 0) {
-    split = visible[0];
-    appConfig.selectedSplitId = split.id;
-  }
-  return split || null;
+  const v = getOrderedSplitsForCards(getVisibleSplits());
+  if (!v.length) return null;
+  let s = v.find(x => x.id === appConfig.selectedSplitId);
+  if (!s) { s = getTodayScheduledSplit(v) || v[0]; appConfig.selectedSplitId = s.id; }
+  return s;
 }
 
 function escapeHtml(str) {
@@ -1318,6 +1317,7 @@ function switchProfile(profileKey) {
 
 function setTab(tab) {
   currentTab = tab;
+  if (tab === "treinar") { const t = getTodayScheduledSplit(); if (t) appConfig.selectedSplitId = t.id; }
   if (tab === 'checkins') {
     loadPublicWorkoutCheckins();
   } else {
@@ -4557,13 +4557,6 @@ function getProfileWeeklySchedule() {
   }));
 }
 
-function getWeeklyPlanSelectionFromForm() {
-  return WEEKLY_PLAN_DAYS.map(({ day }) => ({
-    day,
-    splitId: document.getElementById(`weekly-plan-${day}`)?.value || ''
-  }));
-}
-
 function validateWeeklyPlan(schedule, splits) {
   const workoutDays = schedule.filter(entry => entry.splitId && entry.splitId !== 'free');
   const freeDays = schedule.filter(entry => entry.splitId === 'free');
@@ -4600,104 +4593,26 @@ function validateWeeklyPlan(schedule, splits) {
   return { error: '', warnings };
 }
 
-function updateWeeklyPlanMessage() {
-  const message = document.getElementById('weekly-plan-message');
-  if (!message) return;
-  const schedule = getWeeklyPlanSelectionFromForm();
-  const splits = getVisibleSplits();
-  const validation = validateWeeklyPlan(schedule, splits);
-  const sequencePreview = document.getElementById('weekly-plan-sequence');
-  if (sequencePreview) {
-    const sequence = getWeeklyWorkoutSequence(splits);
-    const activeDays = schedule.filter(entry => entry.splitId === 'train');
-    sequencePreview.textContent = activeDays.map((entry, index) => {
-      const label = WEEKLY_PLAN_DAYS.find(day => day.day === entry.day)?.label || '';
-      return `${label}: ${sequence[index]?.name || 'ficha não disponível'}`;
-    }).join(' → ') || 'Escolha cinco dias de treino para ver a sequência.';
-  }
-  if (validation.error) {
-    message.textContent = validation.error;
-    message.className = 'mt-3 text-[11px] text-amber-300';
-  } else if (validation.warnings.length) {
-    message.textContent = `Atenção à recuperação: ${validation.warnings.join(' • ')}`;
-    message.className = 'mt-3 text-[11px] text-rose-300';
-  } else {
-    message.textContent = 'Divisão equilibrada: 5 treinos e 2 dias livres.';
-    message.className = 'mt-3 text-[11px] text-brand';
-  }
-}
-
-function saveWeeklySchedule(event) {
-  event.preventDefault();
-  const selection = getWeeklyPlanSelectionFromForm();
-  const visibleSplits = getVisibleSplits();
-  const validation = validateWeeklyPlan(selection, visibleSplits);
-  if (validation.error) {
-    showToast(validation.error, 'error');
-    return;
-  }
-
-  const workoutSequence = getWeeklyWorkoutSequence(visibleSplits);
-  let workoutIndex = 0;
-  const schedule = selection.map(entry => ({
-    day: entry.day,
-    splitId: entry.splitId === 'free' ? 'free' : workoutSequence[workoutIndex++].id
-  }));
-  getProfile().weeklySchedule = schedule;
-  saveData(true);
-  renderApp();
-  showToast(
-    validation.warnings.length
-      ? `Agenda salva. Revise os grupos repetidos: ${validation.warnings.join(' • ')}`
-      : 'Agenda semanal salva: 5 treinos e 2 dias livres.',
-    validation.warnings.length ? 'info' : 'success'
-  );
-}
-
+function getWeeklyPlanSelectionFromForm() { return WEEKLY_PLAN_DAYS.map(({ day }) => ({ day, splitId: document.getElementById("weekly-plan-" + day)?.value || "free" })); }
+function buildSchedulePreviewText(entries, splits) { const items = entries.filter(x => x.splitId && x.splitId !== "free").map(x => { const lbl = WEEKLY_PLAN_DAYS.find(d => d.day === x.day)?.label || ""; const sp = splits.find(i => i.id === x.splitId); return sp ? lbl + ": " + sp.name : null; }).filter(Boolean); return items.length ? items.join(" → ") : "Nenhum dia de treino vinculado ainda."; }
+function validateDirectWeeklySelection(sel, splits) { const act = sel.filter(x => x.splitId && x.splitId !== "free"); const seen = new Set(); for (const x of act) { if (seen.has(x.splitId)) { const dup = splits.find(i => i.id === x.splitId); return { error: "Ficha \"" + (dup?.name || "") + "\" duplicada.", warnings: [] }; } seen.add(x.splitId); } const warnings = []; for (let i = 0; i < act.length - 1; i++) { const a = splits.find(x => x.id === act[i].splitId); const b = splits.find(x => x.id === act[i + 1].splitId); const ov = (a?.focusGroups || []).filter(g => (b?.focusGroups || []).includes(g)); if (ov.length) warnings.push(a.name + " / " + b.name + ": " + ov.map(g => MUSCLE_FOCUS_OPTIONS.find(o => o.id === g)?.label || g).join(", ")); } return { error: "", warnings }; }
+function updateWeeklyPlanMessage() { const msg = document.getElementById("weekly-plan-message"); const sel = getWeeklyPlanSelectionFromForm(); const splits = getVisibleSplits(); const val = validateDirectWeeklySelection(sel, splits); const prev = document.getElementById("weekly-plan-sequence"); if (prev) prev.textContent = buildSchedulePreviewText(sel, splits); if (!msg) return; const tr = sel.filter(x => x.splitId && x.splitId !== "free").length; msg.textContent = val.error || (val.warnings.length ? "Atenção à recuperação: " + val.warnings.join(" • ") : "Divisão atual: " + tr + " treino(s) e " + (7 - tr) + " dia(s) livre(s)."); msg.className = "mt-3 text-[11px] " + (val.error ? "text-amber-300" : val.warnings.length ? "text-rose-300" : "text-brand"); }
+function saveWeeklySchedule(ev) { ev.preventDefault(); const sel = getWeeklyPlanSelectionFromForm(); const splits = getVisibleSplits(); const val = validateDirectWeeklySelection(sel, splits); if (val.error) { showToast(val.error, "error"); return; } splits.forEach(sp => { const m = sel.find(x => x.splitId === sp.id); sp.scheduleDay = m ? m.day : null; }); syncProfileWeeklyScheduleFromSplits(); const t = getTodayScheduledSplit(); if (t) appConfig.selectedSplitId = t.id; saveData(true); renderApp(); showToast(val.warnings.length ? "Agenda salva. Atenção: " + val.warnings.join(" • ") : "Agenda semanal sincronizada com as fichas!", val.warnings.length ? "info" : "success"); }
 function renderWeeklyScheduleCard(profile, visibleSplits) {
-  const schedule = getProfileWeeklySchedule();
-  const validation = validateWeeklyPlan(schedule, visibleSplits);
-  const workoutSequence = getWeeklyWorkoutSequence(visibleSplits);
-  let workoutIndex = 0;
-  const sequencePreview = schedule
-    .filter(entry => entry.splitId && entry.splitId !== 'free')
-    .map(entry => {
-      const label = WEEKLY_PLAN_DAYS.find(day => day.day === entry.day)?.label || '';
-      const split = workoutSequence[workoutIndex++];
-      return `${label}: ${split?.name || 'ficha não disponível'}`;
-    })
-    .join(' → ') || 'Escolha cinco dias de treino para ver a sequência.';
-  return `
-    <section class="glass-card rounded-3xl p-4 mb-4">
-      <div class="mb-3">
-        <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Planejamento semanal • ${escapeHtml(profile.name)}</span>
-        <h3 class="font-display text-lg font-black text-white">5 treinos + 2 dias livres</h3>
-        <p class="mt-1 text-[11px] text-slate-400">Escolha quais 2 dias serão descanso/livre. As outras 5 sessões recebem as fichas automaticamente na sequência, sem reordenar os treinos.</p>
-        ${visibleSplits.length < 5 ? `<p class="mt-2 text-[11px] text-amber-300">Crie mais ${5 - visibleSplits.length} ficha(s) para completar a agenda de cinco treinos.</p>` : ''}
-      </div>
-      <p id="weekly-plan-sequence" class="mb-3 text-[10px] leading-relaxed text-brand">${escapeHtml(sequencePreview)}</p>
-      <form onsubmit="saveWeeklySchedule(event)" class="space-y-2">
-        ${WEEKLY_PLAN_DAYS.map(({ day, label }) => {
-          const entry = schedule.find(item => item.day === day);
-          const selectedValue = entry?.splitId === 'free' ? 'free' : entry?.splitId ? 'train' : '';
-          return `
-            <label class="flex items-center gap-3 rounded-xl bg-surface-950/75 px-3 py-2">
-              <span class="w-16 shrink-0 text-xs font-bold text-slate-300">${label}</span>
-              <select id="weekly-plan-${day}" onchange="updateWeeklyPlanMessage()" class="min-w-0 flex-1 bg-surface-900 rounded-lg px-2 py-2 text-xs text-white outline-none">
-                <option value="" ${selectedValue === '' ? 'selected' : ''}>Escolha</option>
-                <option value="train" ${selectedValue === 'train' ? 'selected' : ''}>Treino na sequência</option>
-                <option value="free" ${selectedValue === 'free' ? 'selected' : ''}>Descanso / Livre</option>
-              </select>
-            </label>
-          `;
-        }).join('')}
-        <p id="weekly-plan-message" class="mt-3 text-[11px] ${validation.error ? 'text-amber-300' : validation.warnings.length ? 'text-rose-300' : 'text-brand'}">${escapeHtml(validation.error || (validation.warnings.length ? `Atenção à recuperação: ${validation.warnings.join(' • ')}` : 'Divisão equilibrada: 5 treinos e 2 dias livres.'))}</p>
-        <button type="submit" class="w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950">Salvar agenda semanal</button>
-      </form>
-    </section>
-  `;
+  const ord = getOrderedSplitsForCards(visibleSplits);
+  const cur = WEEKLY_PLAN_DAYS.map(({ day }) => ({ day, splitId: (ord.find(s => s.scheduleDay === day) || {}).id || "free" }));
+  const val = validateDirectWeeklySelection(cur, ord);
+  const tr = cur.filter(x => x.splitId !== "free").length;
+  const rows = WEEKLY_PLAN_DAYS.map(({ day, label }) => {
+    const m = ord.find(s => s.scheduleDay === day);
+    const v = m ? m.id : "free";
+    const opts = ord.map(s => "<option value=\"" + escapeAttr(s.id) + "\" " + (v === s.id ? "selected" : "") + ">" + escapeHtml(s.name) + "</option>").join("");
+    return "<label class=\"flex items-center gap-3 rounded-xl bg-surface-950/75 px-3 py-2\"><span class=\"w-16 shrink-0 text-xs font-bold text-slate-300\">" + label + "</span><select id=\"weekly-plan-" + day + "\" onchange=\"updateWeeklyPlanMessage()\" class=\"min-w-0 flex-1 bg-surface-900 rounded-lg px-2 py-2 text-xs text-white outline-none\"><option value=\"free\" " + (v === "free" ? "selected" : "") + ">Descanso / Livre</option>" + opts + "</select></label>";
+  }).join("");
+  const st = val.error || (val.warnings.length ? "Atenção à recuperação: " + val.warnings.join(" • ") : "Divisão atual: " + tr + " treino(s) e " + (7 - tr) + " dia(s) livre(s).");
+  const sc = val.error ? "text-amber-300" : val.warnings.length ? "text-rose-300" : "text-brand";
+  return "<section class=\"glass-card rounded-3xl p-4 mb-4\"><div class=\"mb-3\"><span class=\"text-[10px] font-bold uppercase tracking-wider text-brand\">Planejamento semanal • " + escapeHtml(profile.name) + "</span><h3 class=\"font-display text-lg font-black text-white\">Agenda da semana</h3><p class=\"mt-1 text-[11px] text-slate-400\">Sincronizada automaticamente com o dia marcado em cada ficha abaixo.</p></div><p id=\"weekly-plan-sequence\" class=\"mb-3 text-[11px] font-semibold leading-relaxed text-brand\">" + escapeHtml(buildSchedulePreviewText(cur, ord)) + "</p><form onsubmit=\"saveWeeklySchedule(event)\" class=\"space-y-2\">" + rows + "<p id=\"weekly-plan-message\" class=\"mt-3 text-[11px] " + sc + "\">" + escapeHtml(st) + "</p><button type=\"submit\" class=\"w-full rounded-full bg-brand py-3 text-xs font-extrabold text-slate-950\">Salvar agenda semanal</button></form></section>";
 }
-
 function openWorkoutJsonImportModal() {
   openModal(`
     <div class="mb-4">
@@ -5036,33 +4951,24 @@ async function importWorkoutJson() {
   }
 }
 
+function getWeekdayChronologicalRank(d) { return (d == null || d === "") ? 7 : (Number(d) === 0 ? 6 : Number(d) - 1); }
 function getOrderedSplitsForCards(splits) {
-  const today = new Date().getDay();
-  return splits
-    .map((split, index) => ({ split, index }))
-    .sort((first, second) => {
-      const firstToday = first.split.scheduleDay === today ? 0 : 1;
-      const secondToday = second.split.scheduleDay === today ? 0 : 1;
-      if (firstToday !== secondToday) return firstToday - secondToday;
-      const firstDay = first.split.scheduleDay === 0 ? 6 : (first.split.scheduleDay || 1) - 1;
-      const secondDay = second.split.scheduleDay === 0 ? 6 : (second.split.scheduleDay || 1) - 1;
-      const firstRank = first.split.scheduleDay == null ? 7 : firstDay;
-      const secondRank = second.split.scheduleDay == null ? 7 : secondDay;
-      const firstOrder = first.split.sortOrder === undefined ? first.index : Number(first.split.sortOrder);
-      const secondOrder = second.split.sortOrder === undefined ? second.index : Number(second.split.sortOrder);
-      return firstRank - secondRank ||
-        firstOrder - secondOrder ||
-        first.index - second.index;
-    })
-    .map(item => item.split);
+  return splits.map((split, index) => ({ split, index })).sort((a, b) => getWeekdayChronologicalRank(a.split.scheduleDay) - getWeekdayChronologicalRank(b.split.scheduleDay) || (a.split.sortOrder ?? a.index) - (b.split.sortOrder ?? b.index) || a.index - b.index).map(x => x.split);
 }
 
+function syncProfileWeeklyScheduleFromSplits() {
+  const v = getVisibleSplits();
+  getProfile().weeklySchedule = WEEKLY_PLAN_DAYS.map(({ day }) => ({ day, splitId: (v.find(x => x.scheduleDay === day) || {}).id || "free" }));
+}
 function updateWorkoutSplitScheduleDay(splitId, value) {
-  const split = appData.sharedSplits.find(item => item.id === splitId);
+  const split = appData.sharedSplits.find(x => x.id === splitId);
   if (!split) return;
-  split.scheduleDay = value === '' ? null : Number(value);
-  saveData(true);
-  renderApp();
+  const day = value === "" ? null : Number(value);
+  if (day !== null) getVisibleSplits().forEach(o => { if (o.id !== split.id && o.scheduleDay === day) o.scheduleDay = null; });
+  split.scheduleDay = day;
+  syncProfileWeeklyScheduleFromSplits();
+  const t = getTodayScheduledSplit(); if (t) appConfig.selectedSplitId = t.id;
+  saveData(true); renderApp();
 }
 
 function toggleWorkoutAiReference(splitId, enabled) {
