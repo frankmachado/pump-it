@@ -1000,7 +1000,7 @@ async function submitEmailAuth(event) {
       ? 'A senha precisa ter pelo menos 6 caracteres.'
       : error.code === 'auth/email-already-in-use'
         ? 'Este e-mail já possui uma conta. Entre com ela ou use a recuperação de senha.'
-        : 'Não foi possível autenticar. Verifique o e-mail, a senha e a configuração do Firebase.';
+        : `Erro (${error.code || "auth"}): ${error.message || "Verifique e-mail, senha e Firebase."}`; console.error("Auth error:", error);
     renderApp();
   }
 }
