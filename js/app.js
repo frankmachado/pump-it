@@ -5137,11 +5137,14 @@ async function handleMealPhotoUpload(event) {
   if (!file) return;
   const apiKey = getGeminiApiKey();
   if (!apiKey) { showToast("Salve sua Gemini API Key antes.", "error"); input.value = ""; return; }
+  const userNote = (document.getElementById("meal-photo-context")?.value || "").trim();
+  const goal = getProfile().nutrition?.goal || {};
   aiLoading = true; lastPhotoAnalysis = null; renderApp();
   try {
     const { dataUrl, mimeType } = await compressMealImage(file);
     lastPhotoPreview = dataUrl; renderApp();
-    const payload = { contents: [{ parts: [{ text: "Analise esta refeicao em pt-BR (alimentos, porcoes, kcal, proteina, carbo, gordura e feedback curto)." }, { inlineData: { mimeType, data: dataUrl.split(",")[1] } }] }], generationConfig: { responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { mealName: { type: "STRING" }, items: { type: "ARRAY", items: { type: "STRING" } }, calories: { type: "NUMBER" }, protein: { type: "NUMBER" }, carbs: { type: "NUMBER" }, fat: { type: "NUMBER" }, feedback: { type: "STRING" } }, required: ["mealName", "items", "calories", "protein", "carbs", "fat", "feedback"] } } };
+    const prompt = "Analise esta refeicao em pt-BR (alimentos, porcoes, kcal, proteina, carbo, gordura e feedback curto)." + (goal.objective ? " Objetivo: " + goal.objective + " (meta " + (goal.calories || "") + " kcal, " + (goal.protein || "") + "g prot)." : "") + (userNote ? " Contexto do usuario: " + userNote : "");
+    const payload = { contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType, data: dataUrl.split(",")[1] } }] }], generationConfig: { responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { mealName: { type: "STRING" }, items: { type: "ARRAY", items: { type: "STRING" } }, calories: { type: "NUMBER" }, protein: { type: "NUMBER" }, carbs: { type: "NUMBER" }, fat: { type: "NUMBER" }, feedback: { type: "STRING" } }, required: ["mealName", "items", "calories", "protein", "carbs", "fat", "feedback"] } } };
     const result = await callGeminiApi(apiKey, payload, 1, "gemini-3.5-flash-lite");
     lastPhotoAnalysis = parseAiJson(result?.candidates?.[0]?.content?.parts?.[0]?.text);
     showToast("Refeicao analisada pela IA!", "success");
@@ -5548,6 +5551,7 @@ function renderDietaView() {
           <span class="px-2.5 py-1 rounded-full bg-brand/15 text-brand text-[10px] font-extrabold">IA Visão</span>
         </div>
 
+        <div class="mb-3"><label for="meal-photo-context" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Contexto da refeição (opcional)</label><input id="meal-photo-context" type="text" placeholder="Ex: Pós-treino, jantar fora, sem shoyu, 200g de arroz..." class="w-full rounded-xl border border-white/15 bg-surface-950 px-3 py-2.5 text-xs text-white placeholder-slate-500 outline-none focus:border-brand" /></div>
         <label class="w-full py-3.5 px-4 rounded-full bg-gradient-to-r from-brand to-emerald-400 hover:brightness-105 text-slate-950 font-display font-black text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-500/20">
           <span>📸 Tirar Foto ou Escolher Imagem</span>
           <input type="file" accept="image/*" onchange="handleMealPhotoUpload(event)" class="hidden" ${aiLoading ? 'disabled' : ''} />
