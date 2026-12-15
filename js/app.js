@@ -625,6 +625,31 @@ function stopCardioTracking() {
   }
 }
 
+
+function restoreActiveCardioSession() {
+  try {
+    const raw = localStorage.getItem(ACTIVE_CARDIO_STORAGE_KEY);
+    if (!raw || cardioSession) return;
+    const saved = JSON.parse(raw);
+    if (!saved || !saved.startedAt || !CARDIO_ACTIVITY_TYPES.has(saved.activityType)) return;
+    cardioSession = {
+      activityType: saved.activityType,
+      startedAt: Number(saved.startedAt),
+      distanceMeters: Number(saved.distanceMeters) || 0,
+      lastPoint: Array.isArray(saved.lastPoint) ? saved.lastPoint : null,
+      lastTimestamp: saved.lastTimestamp ? Number(saved.lastTimestamp) : Date.now(),
+      routePoints: Array.isArray(saved.routePoints) ? saved.routePoints.slice(0, MAX_CARDIO_ROUTE_POINTS) : [],
+      watchId: null,
+      wakeLock: null
+    };
+    openModal(renderCardioSessionModal());
+    updateCardioSessionDisplay();
+    if (!cardioTimerId) cardioTimerId = setInterval(updateCardioSessionDisplay, 1000);
+    attachCardioWatchAndWakeLock();
+  } catch (e) { console.warn("Falha ao restaurar sessao de cardio:", e); }
+}
+window.addEventListener("DOMContentLoaded", () => setTimeout(restoreActiveCardioSession, 250));
+
 function startCardioSession(activityType) {
   if (!CARDIO_ACTIVITY_TYPES.has(activityType)) {
     showToast('Selecione Corrida, Corrida + Caminhada, Caminhada ou Bike.', 'error');
