@@ -4085,8 +4085,8 @@ function renderTreinarView() {
         </div>
 
         <div class="space-y-2">
-          ${exState.warmups.map((s, i) => renderSetRow(s, 'warmups', i)).join('')}
-          ${exState.workings.map((s, i) => renderSetRow(s, 'workings', i)).join('')}
+          ${(exState?.warmups || []).map((s, i) => renderSetRow(s, 'warmups', i)).join('')}
+          ${(exState?.workings || []).map((s, i) => renderSetRow(s, 'workings', i)).join('')}
         </div>
 
         <div class="flex items-center justify-between gap-2 mt-4 pt-3 border-t subtle-border">
