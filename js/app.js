@@ -5111,62 +5111,42 @@ function setDietaSubTab(subTab) {
   renderApp();
 }
 
-function handleMealPhotoUpload(event) {
-  const file = event.target.files[0];
-  if (!file) return;
-
-  const reader = new FileReader();
-  reader.onload = async (e) => {
-    const dataUrl = e.target.result;
-    const base64Data = dataUrl.split(',')[1];
-    const mimeType = file.type || 'image/jpeg';
-
-    lastPhotoPreview = dataUrl;
-    lastPhotoAnalysis = null;
-    aiLoading = true;
-    renderApp();
-
-    try {
-      const profile = getProfile();
-      const nut = profile.nutrition;
-      const payload = {
-        contents: [{
-          role: 'user',
-          parts: [
-            { text: `Analise esta foto de refeição para ${profile.name} (objetivo: ${nut.goal.objective}, meta diária: ${nut.goal.calories} kcal, ${nut.goal.protein}g proteína). Identifique os alimentos visíveis, estime calorias, proteínas, carboidratos e gorduras e dê uma dica rápida.` },
-            { inlineData: { mimeType, data: base64Data } }
-          ]
-        }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: 'OBJECT',
-            properties: {
-              mealName: { type: 'STRING' },
-              items: { type: 'ARRAY', items: { type: 'STRING' } },
-              calories: { type: 'NUMBER' },
-              protein: { type: 'NUMBER' },
-              carbs: { type: 'NUMBER' },
-              fat: { type: 'NUMBER' },
-              feedback: { type: 'STRING' }
-            },
-            required: ['mealName', 'items', 'calories', 'protein', 'carbs', 'fat', 'feedback']
-          }
-        }
+function compressMealImage(file, maxSide = 1024, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Falha ao ler a foto."));
+    reader.onload = ev => {
+      const img = new Image();
+      img.onerror = () => resolve({ dataUrl: String(ev.target.result), mimeType: file.type || "image/jpeg" });
+      img.onload = () => {
+        const scale = Math.min(1, maxSide / Math.max(img.width || 1, img.height || 1));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round((img.width || 1) * scale));
+        canvas.height = Math.max(1, Math.round((img.height || 1) * scale));
+        canvas.getContext("2d").drawImage(img, 0, 0, canvas.width, canvas.height);
+        resolve({ dataUrl: canvas.toDataURL("image/jpeg", quality), mimeType: "image/jpeg" });
       };
+      img.src = String(ev.target.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
-      const result = await callGeminiApi(appConfig.geminiApiKey, payload);
-      const rawText = result?.candidates?.[0]?.content?.parts?.[0]?.text;
-      lastPhotoAnalysis = parseAiJson(rawText);
-      showToast('Refeição analisada pela IA!', 'success');
-    } catch (err) {
-      showToast('Adicione sua chave gratuita Gemini na aba Config para analisar fotos.', 'error');
-    } finally {
-      aiLoading = false;
-      renderApp();
-    }
-  };
-  reader.readAsDataURL(file);
+async function handleMealPhotoUpload(event) {
+  const input = event.target, file = input.files?.[0];
+  if (!file) return;
+  const apiKey = getGeminiApiKey();
+  if (!apiKey) { showToast("Salve sua Gemini API Key antes.", "error"); input.value = ""; return; }
+  aiLoading = true; lastPhotoAnalysis = null; renderApp();
+  try {
+    const { dataUrl, mimeType } = await compressMealImage(file);
+    lastPhotoPreview = dataUrl; renderApp();
+    const payload = { contents: [{ parts: [{ text: "Analise esta refeicao em pt-BR (alimentos, porcoes, kcal, proteina, carbo, gordura e feedback curto)." }, { inlineData: { mimeType, data: dataUrl.split(",")[1] } }] }], generationConfig: { responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { mealName: { type: "STRING" }, items: { type: "ARRAY", items: { type: "STRING" } }, calories: { type: "NUMBER" }, protein: { type: "NUMBER" }, carbs: { type: "NUMBER" }, fat: { type: "NUMBER" }, feedback: { type: "STRING" } }, required: ["mealName", "items", "calories", "protein", "carbs", "fat", "feedback"] } } };
+    const result = await callGeminiApi(apiKey, payload, 1, "gemini-2.5-flash");
+    lastPhotoAnalysis = parseAiJson(result?.candidates?.[0]?.content?.parts?.[0]?.text);
+    showToast("Refeicao analisada pela IA!", "success");
+  } catch (err) { showToast("Erro IA: " + (err?.message || "verifique sua chave."), "error"); }
+  finally { aiLoading = false; input.value = ""; renderApp(); }
 }
 
 function logAnalyzedMealToToday() {

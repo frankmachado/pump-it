@@ -440,30 +440,28 @@ export async function syncPullLegacyFirebase(firebaseUrl, user) {
   return await res.json();
 }
 
-export async function callGeminiApi(apiKey, payload, maxRetries = 2, model = 'gemini-3-flash-preview') {
-  const cleanKey = (apiKey || '').trim();
-  if (!cleanKey) throw new Error('Informe uma Gemini API Key.');
-  const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cleanKey)}`;
+export async function callGeminiApi(apiKey, payload, maxRetries = 1, model = "gemini-2.5-flash") {
+  const cleanKey = (apiKey || "").trim();
+  if (!cleanKey) throw new Error("Informe uma Gemini API Key na aba Config.");
+  const apiUrl = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(cleanKey);
   let delay = 1000;
-
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30000);
     try {
-      const response = await fetch(apiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-      });
+      const response = await fetch(apiUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: controller.signal });
+      clearTimeout(timer);
       if (!response.ok) {
-        if (response.status === 429 && attempt < maxRetries) {
-          await new Promise(r => setTimeout(r, delay));
-          delay *= 2;
-          continue;
-        }
-        throw new Error('HTTP ' + response.status);
+        const errBody = await response.json().catch(() => ({}));
+        const apiMsg = errBody?.error?.message || ("HTTP " + response.status);
+        if (response.status === 429 && attempt < maxRetries) { await new Promise(r => setTimeout(r, delay)); delay *= 2; continue; }
+        throw new Error(apiMsg);
       }
       return await response.json();
     } catch (err) {
-      if (attempt === maxRetries) throw err;
+      clearTimeout(timer);
+      const finalErr = err?.name === "AbortError" ? new Error("Tempo esgotado (30s) ao analisar. Tente uma foto mais leve.") : err;
+      if (attempt === maxRetries) throw finalErr;
       await new Promise(r => setTimeout(r, delay));
       delay *= 2;
     }
