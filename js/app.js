@@ -149,6 +149,8 @@ let manualActivityPhotoCompressing = false;
 let manualActivityCheckinSaving = false;
 let manualActivityRoutePoints = [];
 let manualActivityImportedDateKey = '';
+  manualActivityImportedExercises = [];
+let manualActivityImportedExercises = [];
 let cardioSession = null;
 let cardioTimerId = null;
 let workoutFinishLocationLabel = '';
@@ -1881,6 +1883,7 @@ function importManualActivityJson() {
       String(imported.observations || '').slice(0, 500);
     document.getElementById('manual-activity-distance').value = Number(imported.distanceKm) || 0;
     manualActivityImportedDateKey = dateKey;
+    manualActivityImportedExercises = Array.isArray(imported.exercises) ? imported.exercises : [];
     queueWorkoutPhotoRender('', 'manual-activity');
     if (error) {
       error.textContent = dateKey ? `Atividade preenchida; a data ${dateKey} será usada ao salvar.` : 'Atividade preenchida.';
@@ -2107,6 +2110,128 @@ async function saveManualActivityCheckin(event) {
       if (historyIndex < 0) profile.checkins.push(savedCheckin);
       else profile.checkins[historyIndex] = savedCheckin;
       updateWorkoutTotals(profile);
+
+      if (checkin.activityType === 'musculacao') {
+        const norm = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+        const targetNorm = norm(checkin.workoutName);
+        const matchedSplit = (appData.sharedSplits || []).find(s =>
+          (!s.owner || s.owner === 'shared' || s.owner === accountProfileKey) &&
+          (s.id === checkin.splitId || norm(s.name) === targetNorm || (targetNorm && targetNorm.includes(norm(s.name))))
+        ) || getSelectedSplit();
+
+        if (matchedSplit) {
+          if (!Array.isArray(profile.workoutHistory)) profile.workoutHistory = [];
+          if (!profile.refs) profile.refs = {};
+          if (!profile.logs) profile.logs = {};
+          if (!matchedSplit.lastSetsByProfile || typeof matchedSplit.lastSetsByProfile !== 'object') {
+            matchedSplit.lastSetsByProfile = {};
+          }
+          if (!matchedSplit.lastSetsByProfile[accountProfileKey]) {
+            matchedSplit.lastSetsByProfile[accountProfileKey] = {};
+          }
+
+          const workoutExercises = [];
+          (manualActivityImportedExercises || []).forEach(impEx => {
+            const exNorm = norm(impEx.name);
+            const matchedEx = (matchedSplit.exercises || []).find(e =>
+              e.id === impEx.exerciseId || norm(e.name) === exNorm
+            );
+            const exName = matchedEx ? matchedEx.name : String(impEx.name || '').trim();
+            if (!exName) return;
+
+            const rawWorkings = Array.isArray(impEx.sets?.workings)
+              ? impEx.sets.workings
+              : Array.isArray(impEx.workings)
+                ? impEx.workings
+                : (Number(impEx.weight) > 0 || Number(impEx.reps) > 0)
+                  ? [{ weight: Number(impEx.weight) || 0, reps: Number(impEx.reps) || 0 }]
+                  : [];
+
+            const rawWarmups = Array.isArray(impEx.sets?.warmups)
+              ? impEx.sets.warmups
+              : Array.isArray(impEx.warmups)
+                ? impEx.warmups
+                : [];
+
+            const bestSet = rawWorkings.reduce((best, cur) => {
+              const w = Number(cur.weight) || 0;
+              const r = Number(cur.reps) || 0;
+              if (w > best.weight) return { weight: w, reps: r };
+              if (w === best.weight && r > best.reps) return { weight: w, reps: r };
+              return best;
+            }, { weight: Number(impEx.maxWeight || impEx.weight) || 0, reps: Number(impEx.reps) || 0 });
+
+            const exVolume = rawWorkings.length
+              ? rawWorkings.reduce((acc, s) => acc + (Number(s.weight) || 0) * (Number(s.reps) || 0), 0)
+              : (Number(impEx.volume) || bestSet.weight * bestSet.reps);
+            const exReps = rawWorkings.length
+              ? rawWorkings.reduce((acc, s) => acc + (Number(s.reps) || 0), 0)
+              : (Number(impEx.reps) || 0);
+
+            if (bestSet.weight > 0 || bestSet.reps > 0) {
+              const currentRef = profile.refs[exName] || { weight: 0, reps: 0 };
+              if (
+                bestSet.weight > (Number(currentRef.weight) || 0) ||
+                (bestSet.weight === (Number(currentRef.weight) || 0) && bestSet.reps >= (Number(currentRef.reps) || 0))
+              ) {
+                profile.refs[exName] = { weight: bestSet.weight, reps: bestSet.reps };
+              }
+
+              if (!profile.logs[exName]) profile.logs[exName] = [];
+              if (!profile.logs[exName].some(l => l.date === checkin.dateKey && l.splitId === matchedSplit.id)) {
+                profile.logs[exName].push({
+                  date: checkin.dateKey,
+                  splitId: matchedSplit.id,
+                  weight: bestSet.weight,
+                  reps: bestSet.reps,
+                  volume: exVolume,
+                  sets: { warmups: rawWarmups, workings: rawWorkings }
+                });
+              }
+
+              if (matchedEx && rawWorkings.length) {
+                matchedSplit.lastSetsByProfile[accountProfileKey][matchedEx.id] = {
+                  warmups: rawWarmups,
+                  workings: rawWorkings
+                };
+              }
+            }
+
+            workoutExercises.push({
+              exerciseId: matchedEx?.id || impEx.exerciseId || '',
+              name: exName,
+              sets: { warmups: rawWarmups, workings: rawWorkings },
+              maxWeight: bestSet.weight,
+              volume: exVolume,
+              reps: exReps
+            });
+          });
+
+          const existingIdx = profile.workoutHistory.findIndex(w =>
+            w.splitId === matchedSplit.id && w.date === checkin.dateKey
+          );
+          const historyEntry = {
+            id: existingIdx >= 0 ? profile.workoutHistory[existingIdx].id : 'workout_' + Date.now(),
+            splitId: matchedSplit.id,
+            splitName: matchedSplit.name,
+            date: checkin.dateKey,
+            completedAt: Date.now(),
+            durationSeconds: checkin.durationSeconds,
+            durationMin: checkin.durationMin,
+            totalWorkingDone: checkin.totalWorkingDone,
+            totalReps: checkin.totalReps,
+            totalVolume: checkin.totalVolume,
+            exercises: workoutExercises
+          };
+          if (existingIdx < 0) profile.workoutHistory.push(historyEntry);
+          else profile.workoutHistory[existingIdx] = historyEntry;
+
+          if (profile.activeSession && profile.activeSession.splitId === matchedSplit.id) {
+            profile.activeSession = null;
+          }
+        }
+      }
+      manualActivityImportedExercises = [];
       await saveData(true);
     }
     pendingManualActivityCheckinPostId = null;
