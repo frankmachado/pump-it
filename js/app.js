@@ -342,9 +342,9 @@ function haversineDistanceMeters(first, second) {
 }
 
 function formatCardioPace(distanceKm, durationSeconds) {
-  if (!(distanceKm > 0) || !(durationSeconds > 0)) return '--:-- /km';
+  if (!(distanceKm > 0) || !(durationSeconds > 0)) return '--:--';
   const paceSeconds = Math.round(durationSeconds / distanceKm);
-  return `${String(Math.floor(paceSeconds / 60)).padStart(2, '0')}:${String(paceSeconds % 60).padStart(2, '0')} /km`;
+  return `${String(Math.floor(paceSeconds / 60)).padStart(2, '0')}:${String(paceSeconds % 60).padStart(2, '0')}`;
 }
 
 function formatCardioSpeed(distanceKm, durationSeconds) {
@@ -358,6 +358,8 @@ function cardioMetrics(checkin) {
   return {
     distanceKm,
     durationSeconds,
+    pace: formatCardioPace(distanceKm, durationSeconds),
+    speed: formatCardioSpeed(distanceKm, durationSeconds),
     effort: checkin?.activityType === 'ciclismo'
       ? formatCardioSpeed(distanceKm, durationSeconds)
       : formatCardioPace(distanceKm, durationSeconds)
@@ -497,9 +499,10 @@ function renderCardioSessionModal() {
     <div id="cardio-route-preview" class="mb-4 flex h-36 items-center justify-center rounded-2xl bg-surface-950 p-3">
       ${renderRouteSvg(cardioSession?.routePoints) || '<p class="text-xs text-slate-500">Aguardando sinal GPS...</p>'}
     </div>
-    <div class="grid grid-cols-3 gap-2 text-center">
+    <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
       <div class="rounded-xl bg-surface-950 p-3"><span class="block text-[10px] text-slate-400">Distância</span><strong id="cardio-distance" class="text-sm text-white">${metrics.distanceKm.toFixed(2).replace('.', ',')} km</strong></div>
-      <div class="rounded-xl bg-surface-950 p-3"><span class="block text-[10px] text-slate-400">${cardioSession?.activityType === 'ciclismo' ? 'Velocidade' : 'Pace'}</span><strong id="cardio-effort" class="text-sm text-white">${metrics.effort}</strong></div>
+      <div class="rounded-xl bg-surface-950 p-3"><span class="block text-[10px] text-slate-400">Pace</span><strong id="cardio-pace" class="text-sm text-white">${metrics.pace}</strong></div>
+      <div class="rounded-xl bg-surface-950 p-3"><span class="block text-[10px] text-slate-400">Vel. Média</span><strong id="cardio-speed" class="text-sm text-white">${metrics.speed}</strong></div>
       <div class="rounded-xl bg-surface-950 p-3"><span class="block text-[10px] text-slate-400">Tempo</span><strong id="cardio-time" class="text-sm text-white">${formatDurationSeconds(metrics.durationSeconds)}</strong></div>
     </div>
     <p id="cardio-gps-status" role="status" class="mt-3 text-center text-[11px] text-slate-400">Solicitando sinal GPS...</p>
@@ -520,12 +523,14 @@ function updateCardioSessionDisplay() {
     durationSeconds
   });
   const distance = document.getElementById('cardio-distance');
-  const effort = document.getElementById('cardio-effort');
+  const paceEl = document.getElementById('cardio-pace');
+  const speedEl = document.getElementById('cardio-speed');
   const time = document.getElementById('cardio-time');
   const route = document.getElementById('cardio-route-preview');
   if (distance) distance.textContent = `${distanceKm.toFixed(2).replace('.', ',')} km`;
-  if (effort) effort.textContent = metrics.effort;
-  if (time) time.textContent = formatDurationSeconds(durationSeconds);
+  if (paceEl) paceEl.textContent = metrics.pace;
+  if (speedEl) speedEl.textContent = metrics.speed;
+    if (time) time.textContent = formatDurationSeconds(durationSeconds);
   if (route && cardioSession.routePoints.length >= 2) route.innerHTML = renderRouteSvg(cardioSession.routePoints);
 }
 
@@ -1476,9 +1481,10 @@ function renderCheckinsView() {
             <p class="mb-1 text-[10px] font-bold uppercase tracking-wider text-brand">${escapeHtml(getActivityTypeLabel(checkin.activityType))}</p>
             <h3 class="font-display text-lg font-black text-white">${escapeHtml(checkin.workoutName || 'Treino')}</h3>
           ${cardio ? `
-            <div class="mt-3 grid grid-cols-3 gap-2 text-center">
+            <div class="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
               <div class="rounded-xl bg-surface-950 p-2"><span class="block text-[10px] text-slate-400">Distância</span><span class="text-xs font-bold text-white">${metrics.distanceKm.toFixed(2).replace('.', ',')} km</span></div>
-              <div class="rounded-xl bg-surface-950 p-2"><span class="block text-[10px] text-slate-400">${checkin.activityType === 'ciclismo' ? 'Velocidade' : 'Pace'}</span><span class="text-xs font-bold text-white">${metrics.effort}</span></div>
+              <div class="rounded-xl bg-surface-950 p-2"><span class="block text-[10px] text-slate-400">Pace</span><span class="text-xs font-bold text-white">${metrics.pace}</span></div>
+              <div class="rounded-xl bg-surface-950 p-2"><span class="block text-[10px] text-slate-400">Vel. Média</span><span class="text-xs font-bold text-white">${metrics.speed}</span></div>
               <div class="rounded-xl bg-surface-950 p-2"><span class="block text-[10px] text-slate-400">Tempo</span><span class="text-xs font-bold text-white">${escapeHtml(formatCheckinDuration(checkin))}</span></div>
             </div>
           ` : `
@@ -3202,9 +3208,8 @@ function drawWorkoutStoryMetrics(context, values, y) {
   const metrics = cardio
     ? [
         ['DISTÂNCIA', `${Number(values.distanceKm || 0).toFixed(2).replace('.', ',')} km`],
-        [values.activityType === 'ciclismo' ? 'VELOCIDADE' : 'PACE', values.activityType === 'ciclismo'
-          ? formatCardioSpeed(values.distanceKm, values.durationSeconds)
-          : formatCardioPace(values.distanceKm, values.durationSeconds)],
+        ['PACE', formatCardioPace(values.distanceKm, values.durationSeconds)],
+        ['VEL. MÉDIA', formatCardioSpeed(values.distanceKm, values.durationSeconds)],
         ['TEMPO', formatWorkoutStoryDuration(values.durationSeconds)]
       ]
     : [
@@ -3421,9 +3426,8 @@ async function buildWorkoutPhotoCard(sourceDataUrl, target, templateId, renderTo
     const metrics = isCardioActivity(values.activityType)
       ? [
           ['DISTÂNCIA', `${Number(values.distanceKm || 0).toFixed(2).replace('.', ',')} km`],
-          [values.activityType === 'ciclismo' ? 'VELOCIDADE' : 'PACE', values.activityType === 'ciclismo'
-            ? formatCardioSpeed(values.distanceKm, values.durationSeconds)
-            : formatCardioPace(values.distanceKm, values.durationSeconds)],
+          ['PACE', formatCardioPace(values.distanceKm, values.durationSeconds)],
+          ['VEL. MÉDIA', formatCardioSpeed(values.distanceKm, values.durationSeconds)],
           ['TEMPO', formatWorkoutStoryDuration(values.durationSeconds)]
         ]
       : [
