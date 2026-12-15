@@ -122,7 +122,7 @@ let profileAvatarError = '';
 let profileAvatarCompressing = false;
 
 let aiLoading = false;
-let lastPhotoAnalysis = null;
+let lastPhotoAnalysis = mealChatTurns.slice().reverse().find(t => t.analysis)?.analysis || null;
 let lastPhotoPreview = null;
 let publicWorkoutCheckins = [];
 let calendarWorkoutCheckins = [];
@@ -1308,7 +1308,7 @@ function switchProfile(profileKey) {
   appConfig.activeProfile = profileKey;
   appConfig.geminiApiKey = appData.profiles[profileKey]?.geminiApiKey || '';
   appConfig.activeExerciseIndex = 0;
-  mealChatTurns = []; pendingMealPhoto = null; lastPhotoAnalysis = null; lastPhotoPreview = null;
+  mealChatTurns = []; saveMealChat(); pendingMealPhoto = null; lastPhotoAnalysis = null; lastPhotoPreview = null;
   savePersistedState(appData, appConfig);
   renderApp();
   showToast(`Perfil ativo: ${getProfile().name}`, 'info');
@@ -5131,10 +5131,12 @@ function compressMealImage(file, maxSide = 1024, quality = 0.82) {
   });
 }
 
-let mealChatTurns = [];
+const MEAL_CHAT_KEY = "pumpit_meal_chat_v1";
+let mealChatTurns = (() => { try { return JSON.parse(localStorage.getItem(MEAL_CHAT_KEY) || "[]"); } catch { return []; } })();
 let pendingMealPhoto = null;
+function saveMealChat() { try { localStorage.setItem(MEAL_CHAT_KEY, JSON.stringify(mealChatTurns.slice(-12).map(({ role, text, analysis }) => ({ role, text, analysis })))); } catch {} }
 
-function clearMealChat() { mealChatTurns = []; pendingMealPhoto = null; lastPhotoAnalysis = null; lastPhotoPreview = null; renderApp(); }
+function clearMealChat() { mealChatTurns = []; saveMealChat(); pendingMealPhoto = null; lastPhotoAnalysis = null; lastPhotoPreview = null; renderApp(); }
 
 async function handleMealPhotoUpload(event) {
   const input = event.target, file = input.files?.[0];
@@ -5164,7 +5166,7 @@ async function sendMealChatMessage(event) {
     const res = await callGeminiApi(apiKey, payload, 1, "gemini-3.5-flash-lite");
     const parsed = parseAiJson(res?.candidates?.[0]?.content?.parts?.[0]?.text);
     lastPhotoAnalysis = parsed;
-    mealChatTurns.push({ role: "model", text: JSON.stringify(parsed), analysis: parsed });
+    mealChatTurns.push({ role: "model", text: JSON.stringify(parsed), analysis: parsed }); saveMealChat();
   } catch (err) { mealChatTurns.pop(); showToast("Erro IA: " + (err?.message || "falha na análise."), "error"); }
   finally { aiLoading = false; renderApp(); }
 }
