@@ -539,13 +539,55 @@ function updateCardioSessionDisplay() {
   if (route && cardioSession.routePoints.length >= 2) route.innerHTML = renderRouteSvg(cardioSession.routePoints);
 }
 
+
+const ACTIVE_CARDIO_STORAGE_KEY = "pump_it_active_cardio_v1";
+function persistActiveCardioSession() {
+  try {
+    if (!cardioSession) { localStorage.removeItem(ACTIVE_CARDIO_STORAGE_KEY); return; }
+    const { watchId, wakeLock, ...serializable } = cardioSession;
+    localStorage.setItem(ACTIVE_CARDIO_STORAGE_KEY, JSON.stringify(serializable));
+  } catch (e) { console.warn("Falha ao salvar sessao de cardio:", e); }
+}
+function attachCardioWatchAndWakeLock() {
+  if (!cardioSession || !navigator.geolocation) return;
+  if (cardioSession.watchId !== null && cardioSession.watchId !== undefined) {
+    navigator.geolocation.clearWatch(cardioSession.watchId);
+  }
+  const gpsOpts = { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 };
+  cardioSession.watchId = navigator.geolocation.watchPosition(handleCardioPosition, error => {
+    console.error("Erro no rastreamento GPS:", error);
+    const status = document.getElementById("cardio-gps-status");
+    if (status) status.textContent = "Sinal GPS indisponível. Verifique a permissão e tente novamente.";
+  }, gpsOpts);
+  navigator.geolocation.getCurrentPosition(handleCardioPosition, () => {}, gpsOpts);
+  if (navigator.wakeLock?.request && document.visibilityState === "visible") {
+    const activeSession = cardioSession;
+    navigator.wakeLock.request("screen").then(wl => {
+      if (cardioSession === activeSession) cardioSession.wakeLock = wl;
+      else wl.release();
+    }).catch(() => {});
+  }
+}
+document.addEventListener("visibilitychange", () => {
+  if (!cardioSession) return;
+  if (document.visibilityState === "visible") {
+    attachCardioWatchAndWakeLock();
+    updateCardioSessionDisplay();
+    persistActiveCardioSession();
+  } else {
+    persistActiveCardioSession();
+  }
+});
+
 function handleCardioPosition(position) {
   if (!cardioSession) return;
   const point = [position.coords.latitude, position.coords.longitude];
   if (!point.every(Number.isFinite)) return;
   if (!cardioSession.lastPoint) {
     cardioSession.lastPoint = point;
+    cardioSession.lastTimestamp = Date.now();
     cardioSession.routePoints.push(point);
+    persistActiveCardioSession();
     document.getElementById('cardio-gps-status')?.replaceChildren('Sinal GPS encontrado.');
     updateCardioSessionDisplay();
     return;
@@ -567,6 +609,7 @@ function handleCardioPosition(position) {
     cardioSession.routePoints.push(point);
   }
   document.getElementById('cardio-gps-status')?.replaceChildren('GPS ativo • percurso sendo registrado.');
+  persistActiveCardioSession();
   updateCardioSessionDisplay();
 }
 
@@ -621,6 +664,7 @@ function startCardioSession(activityType) {
 function cancelCardioSession() {
   stopCardioTracking();
   cardioSession = null;
+  persistActiveCardioSession();
   closeModal();
 }
 
@@ -634,6 +678,7 @@ function finishCardioSession() {
   };
   stopCardioTracking();
   cardioSession = null;
+  persistActiveCardioSession();
   openManualActivityToday({
     ...result,
     workoutName: ACTIVITY_TYPES.find(type => type.id === result.activityType)?.label || 'Cardio'
