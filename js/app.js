@@ -2493,39 +2493,46 @@ function setWorkoutViewMode(mode) {
 
 function navigateExerciseCard(delta, ev, sourceIndex, sourceSplitId, originCard) {
   if (ev) {
-    if (typeof ev.preventDefault === 'function') ev.preventDefault();
-    if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
-  }
-  if (document.activeElement && typeof document.activeElement.blur === 'function') {
-    document.activeElement.blur();
+    if (typeof ev.preventDefault === "function") ev.preventDefault();
+    if (typeof ev.stopPropagation === "function") ev.stopPropagation();
   }
   const split = getSelectedSplit();
   if (!split || !Array.isArray(split.exercises) || split.exercises.length === 0) return;
   if (sourceSplitId && sourceSplitId !== split.id) return;
+
   const total = split.exercises.length;
-  const sourceCard = originCard || ev?.currentTarget?.closest?.('[data-card-index][data-split-id]');
+  const sourceCard = originCard || ev?.currentTarget?.closest?.("[data-card-index][data-split-id]");
   let current = getSplitCardIndex(split.id, total);
-  if (sourceCard) {
-    if (!sourceCard.isConnected) return;
+
+  if (sourceCard && sourceCard.isConnected) {
     const cardIndex = Number(sourceCard.dataset.cardIndex);
-    if (
-      sourceCard.dataset.splitId !== split.id ||
-      !Number.isInteger(cardIndex) ||
-      cardIndex < 0 ||
-      cardIndex >= total ||
-      (sourceIndex !== undefined && Number(sourceIndex) !== cardIndex)
-    ) return;
-    current = cardIndex;
-    setActiveCardIndex(split.id, current, 'navigate/source-card');
-  } else {
-    if (ev) return;
-    if (sourceIndex !== undefined && Number(sourceIndex) !== current) return;
+    if (sourceCard.dataset.splitId === split.id && Number.isInteger(cardIndex) && cardIndex >= 0 && cardIndex < total) {
+      current = cardIndex;
+    }
+  } else if (sourceIndex !== undefined && Number.isInteger(Number(sourceIndex))) {
+    const parsedIdx = Number(sourceIndex);
+    if (parsedIdx >= 0 && parsedIdx < total) current = parsedIdx;
   }
+
+  if (document.activeElement && typeof document.activeElement.blur === "function") {
+    document.activeElement.blur();
+  }
+
   const step = Math.trunc(Number(delta) || 0);
   const next = ((current + step) % total + total) % total;
-  setActiveCardIndex(split.id, next, 'navigate/button-or-swipe');
+  setActiveCardIndex(split.id, next, "navigate/button-or-swipe");
   appConfig.activeExerciseIndex = next;
   renderApp();
+
+  requestAnimationFrame(() => {
+    const newCard = document.querySelector("[data-card-index][data-split-id]");
+    if (newCard) {
+      const rect = newCard.getBoundingClientRect();
+      if (rect.top < 0 || rect.top > window.innerHeight * 0.65) {
+        newCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      }
+    }
+  });
 }
 
 function goToExerciseCard(index) {
