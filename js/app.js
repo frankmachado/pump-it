@@ -1573,7 +1573,7 @@ function renderCheckinsView() {
       </div>
       <button onclick="refreshPublicWorkoutCheckins()" class="rounded-full bg-surface-850 px-4 py-2 text-xs font-bold text-brand">Atualizar</button>
     </div>
-    <div class="glass-card rounded-3xl p-4 mb-4">
+    <div class="glass-card relative z-20 rounded-3xl p-4 pb-6 mb-24 min-h-[360px] flex flex-col fade-in touch-pan-y" style="padding-bottom: calc(1.5rem + env(safe-area-inset-bottom));">
       <div class="mb-3 flex items-center justify-between gap-2">
         <button onclick="changeCheckinMonth(-1)" aria-label="Mês anterior" class="rounded-full bg-surface-850 px-3 py-2 text-sm font-bold text-slate-200">‹</button>
         <h3 class="font-display text-base font-black capitalize text-white">${currentCheckinMonth.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' })}</h3>
@@ -2500,15 +2500,17 @@ function navigateExerciseCard(delta, ev, sourceSplitId) {
   if (!split || !Array.isArray(split.exercises) || split.exercises.length === 0) return;
   if (sourceSplitId && sourceSplitId !== split.id) return;
 
+  const active = document.activeElement;
+  if (active && /^(INPUT|TEXTAREA|SELECT)$/.test(active.tagName) && typeof active.blur === "function") {
+    active.blur();
+  }
+
   const total = split.exercises.length;
   const current = getSplitCardIndex(split.id, total);
   const step = Math.trunc(Number(delta) || 0);
   const next = ((current + step) % total + total) % total;
   setActiveCardIndex(split.id, next, "navigate/button-or-swipe");
   appConfig.activeExerciseIndex = next;
-  if (document.activeElement && typeof document.activeElement.blur === "function") {
-    document.activeElement.blur();
-  }
   savePersistedState(appData, appConfig);
   renderApp();
 }
