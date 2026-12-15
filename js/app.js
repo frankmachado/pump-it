@@ -4050,7 +4050,7 @@ function renderTreinarView() {
         ontouchstart="handleCardTouchStart(event)"
         ontouchend="handleCardTouchEnd(event)"
         data-split-id="${escapeAttr(split.id)}"
-        class="glass-card rounded-3xl p-4 min-h-[380px] flex flex-col fade-in touch-pan-y"
+        class="glass-card relative z-20 rounded-3xl p-4 min-h-[360px] flex flex-col fade-in touch-pan-y"
       >
         <div class="flex items-center justify-between gap-2 pb-3 mb-3 border-b subtle-border">
           <button type="button" onclick="navigateExerciseCard(-1, event, '${escapeAttr(split.id)}')" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
