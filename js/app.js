@@ -161,7 +161,13 @@ let workoutCheckinSaveError = '';
 const MAX_CHECKIN_PHOTO_DATA_URL_LENGTH = 115 * 1024;
 const MAX_CARDIO_ROUTE_POINTS = 1500;
 const LAST_LOCATION_STORAGE_KEY = 'pump_it_last_location';
-const CARDIO_ACTIVITY_TYPES = new Set(['corrida', 'caminhada', 'ciclismo']);
+const CARDIO_ACTIVITY_TYPES = new Set(['corrida', 'corrida_caminhada', 'caminhada', 'ciclismo']);
+const CARDIO_GPS_RULES = {
+  caminhada: { minMeters: 2.5, maxSpeedMs: 4.5, maxAccuracyMeters: 45 },
+  corrida_caminhada: { minMeters: 3.0, maxSpeedMs: 7.5, maxAccuracyMeters: 50 },
+  corrida: { minMeters: 4.0, maxSpeedMs: 8.5, maxAccuracyMeters: 50 },
+  ciclismo: { minMeters: 6.0, maxSpeedMs: 22.0, maxAccuracyMeters: 60 }
+};
 const WORKOUT_STORY_WIDTH = 1080;
 const WORKOUT_STORY_HEIGHT = 1920;
 const APP_CACHE_PREFIX = 'pump-it-';
@@ -177,6 +183,7 @@ const WEEKLY_PLAN_DAYS = [
 const ACTIVITY_TYPES = [
   { id: 'musculacao', label: 'Musculação' },
   { id: 'corrida', label: 'Corrida' },
+  { id: 'corrida_caminhada', label: 'Corrida + Caminhada' },
   { id: 'caminhada', label: 'Caminhada' },
   { id: 'ciclismo', label: 'Bike' },
   { id: 'natacao', label: 'Natação' },
@@ -533,10 +540,19 @@ function handleCardioPosition(position) {
     updateCardioSessionDisplay();
     return;
   }
+  const gpsRule = CARDIO_GPS_RULES[cardioSession.activityType] || CARDIO_GPS_RULES.corrida_caminhada;
+  const accuracy = Number(position.coords.accuracy);
+  if (Number.isFinite(accuracy) && accuracy > gpsRule.maxAccuracyMeters) return;
+  const now = Date.now();
   const segmentDistance = haversineDistanceMeters(cardioSession.lastPoint, point);
-  if (segmentDistance < 3) return;
+  if (segmentDistance < gpsRule.minMeters) return;
+  if (cardioSession.lastTimestamp) {
+    const elapsedSeconds = Math.max(0.5, (now - cardioSession.lastTimestamp) / 1000);
+    if (segmentDistance / elapsedSeconds > gpsRule.maxSpeedMs) return;
+  }
   cardioSession.distanceMeters += segmentDistance;
   cardioSession.lastPoint = point;
+  cardioSession.lastTimestamp = now;
   if (cardioSession.routePoints.length < MAX_CARDIO_ROUTE_POINTS) {
     cardioSession.routePoints.push(point);
   }
@@ -558,7 +574,7 @@ function stopCardioTracking() {
 
 function startCardioSession(activityType) {
   if (!CARDIO_ACTIVITY_TYPES.has(activityType)) {
-    showToast('Selecione Corrida, Caminhada ou Bike.', 'error');
+    showToast('Selecione Corrida, Corrida + Caminhada, Caminhada ou Bike.', 'error');
     return;
   }
   if (!navigator.geolocation) {
