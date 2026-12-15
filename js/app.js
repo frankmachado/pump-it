@@ -1308,8 +1308,7 @@ function switchProfile(profileKey) {
   appConfig.activeProfile = profileKey;
   appConfig.geminiApiKey = appData.profiles[profileKey]?.geminiApiKey || '';
   appConfig.activeExerciseIndex = 0;
-  lastPhotoAnalysis = null;
-  lastPhotoPreview = null;
+  mealChatTurns = []; pendingMealPhoto = null; lastPhotoAnalysis = null; lastPhotoPreview = null;
   savePersistedState(appData, appConfig);
   renderApp();
   showToast(`Perfil ativo: ${getProfile().name}`, 'info');
@@ -5132,24 +5131,42 @@ function compressMealImage(file, maxSide = 1024, quality = 0.82) {
   });
 }
 
+let mealChatTurns = [];
+let pendingMealPhoto = null;
+
+function clearMealChat() { mealChatTurns = []; pendingMealPhoto = null; lastPhotoAnalysis = null; lastPhotoPreview = null; renderApp(); }
+
 async function handleMealPhotoUpload(event) {
   const input = event.target, file = input.files?.[0];
   if (!file) return;
+  try { pendingMealPhoto = await compressMealImage(file); lastPhotoPreview = pendingMealPhoto.dataUrl; showToast("Foto anexada! Digite um contexto ou toque em Enviar.", "info"); }
+  catch (err) { showToast("Erro ao ler foto.", "error"); }
+  finally { input.value = ""; renderApp(); }
+}
+
+async function sendMealChatMessage(event) {
+  if (event) event.preventDefault();
   const apiKey = getGeminiApiKey();
-  if (!apiKey) { showToast("Salve sua Gemini API Key antes.", "error"); input.value = ""; return; }
-  const userNote = (document.getElementById("meal-photo-context")?.value || "").trim();
-  const goal = getProfile().nutrition?.goal || {};
-  aiLoading = true; lastPhotoAnalysis = null; renderApp();
+  if (!apiKey) { showToast("Salve sua Gemini API Key antes.", "error"); return; }
+  const textInput = document.getElementById("meal-chat-input");
+  const userText = (textInput?.value || "").trim();
+  const photo = pendingMealPhoto;
+  if (!userText && !photo) { showToast("Anexe uma foto ou escreva sobre a refeição.", "info"); return; }
+  if (textInput) textInput.value = "";
+  pendingMealPhoto = null;
+  mealChatTurns.push({ role: "user", text: userText || "Analise esta foto da refeição.", imageDataUrl: photo?.dataUrl || null, mimeType: photo?.mimeType || null });
+  aiLoading = true; renderApp();
   try {
-    const { dataUrl, mimeType } = await compressMealImage(file);
-    lastPhotoPreview = dataUrl; renderApp();
-    const prompt = "Analise esta refeicao em pt-BR (alimentos, porcoes, kcal, proteina, carbo, gordura e feedback curto)." + (goal.objective ? " Objetivo: " + goal.objective + " (meta " + (goal.calories || "") + " kcal, " + (goal.protein || "") + "g prot)." : "") + (userNote ? " Contexto do usuario: " + userNote : "");
-    const payload = { contents: [{ parts: [{ text: prompt }, { inlineData: { mimeType, data: dataUrl.split(",")[1] } }] }], generationConfig: { responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { mealName: { type: "STRING" }, items: { type: "ARRAY", items: { type: "STRING" } }, calories: { type: "NUMBER" }, protein: { type: "NUMBER" }, carbs: { type: "NUMBER" }, fat: { type: "NUMBER" }, feedback: { type: "STRING" } }, required: ["mealName", "items", "calories", "protein", "carbs", "fat", "feedback"] } } };
-    const result = await callGeminiApi(apiKey, payload, 1, "gemini-3.5-flash-lite");
-    lastPhotoAnalysis = parseAiJson(result?.candidates?.[0]?.content?.parts?.[0]?.text);
-    showToast("Refeicao analisada pela IA!", "success");
-  } catch (err) { showToast("Erro IA: " + (err?.message || "verifique sua chave."), "error"); }
-  finally { aiLoading = false; input.value = ""; renderApp(); }
+    const goal = getProfile().nutrition?.goal || {};
+    const sys = "Voce e o nutricionista IA do app Pump It. Analise fotos e mensagens sobre refeicoes em pt-BR, considerando o historico da conversa para recalcular porcoes, ingredientes ou trocas. Meta: " + (goal.objective || "geral") + " (" + (goal.calories || "") + " kcal, " + (goal.protein || "") + "g prot). Sempre retorne JSON valido.";
+    const contents = mealChatTurns.map(t => ({ role: t.role === "user" ? "user" : "model", parts: [...(t.imageDataUrl ? [{ inlineData: { mimeType: t.mimeType || "image/jpeg", data: t.imageDataUrl.split(",")[1] } }] : []), { text: t.text }] }));
+    const payload = { systemInstruction: { parts: [{ text: sys }] }, contents, generationConfig: { responseMimeType: "application/json", responseSchema: { type: "OBJECT", properties: { mealName: { type: "STRING" }, items: { type: "ARRAY", items: { type: "STRING" } }, calories: { type: "NUMBER" }, protein: { type: "NUMBER" }, carbs: { type: "NUMBER" }, fat: { type: "NUMBER" }, feedback: { type: "STRING" } }, required: ["mealName", "items", "calories", "protein", "carbs", "fat", "feedback"] } } };
+    const res = await callGeminiApi(apiKey, payload, 1, "gemini-3.5-flash-lite");
+    const parsed = parseAiJson(res?.candidates?.[0]?.content?.parts?.[0]?.text);
+    lastPhotoAnalysis = parsed;
+    mealChatTurns.push({ role: "model", text: JSON.stringify(parsed), analysis: parsed });
+  } catch (err) { mealChatTurns.pop(); showToast("Erro IA: " + (err?.message || "falha na análise."), "error"); }
+  finally { aiLoading = false; renderApp(); }
 }
 
 function logAnalyzedMealToToday() {
@@ -5515,6 +5532,17 @@ function clearCoachChat() {
   renderApp();
 }
 
+function renderMealChatView(todayMeals) {
+  const msgs = mealChatTurns.length === 0 ? "<p class="text-xs text-slate-400 bg-surface-950/70 border subtle-border rounded-2xl p-3">📸 Anexe uma foto do prato e escreva o contexto para começar.</p>" : mealChatTurns.map(t => t.role === "user" ? "<div class="ml-auto max-w-[85%] rounded-2xl bg-brand/20 border border-brand/30 p-3 text-xs text-white">" + (t.imageDataUrl ? "<img src="" + t.imageDataUrl + "" class="w-full h-32 object-cover rounded-xl mb-2" />" : "") + "<p>" + escapeHtml(t.text) + "</p></div>" : "<div class="mr-auto max-w-[95%] rounded-2xl bg-surface-950/90 border border-brand/35 p-3.5 text-xs"><div class="flex justify-between mb-1"><b class="text-white">" + escapeHtml(t.analysis.mealName) + "</b><span class="text-brand font-bold">" + Math.round(t.analysis.calories) + " kcal</span></div><p class="text-[11px] text-slate-300 mb-1.5">" + (t.analysis.items || []).map(escapeHtml).join(" • ") + "</p><p class="text-[11px] text-brand font-bold mb-1.5">P: " + Math.round(t.analysis.protein) + "g • C: " + Math.round(t.analysis.carbs) + "g • G: " + Math.round(t.analysis.fat) + "g</p><p class="text-[11px] text-slate-300">💡 " + escapeHtml(t.analysis.feedback) + "</p></div>").join("");
+  return renderMealChatBody(todayMeals, msgs);
+}
+
+function renderMealChatBody(todayMeals, msgs) {
+  const prev = pendingMealPhoto ? "<div class="mb-2 flex items-center gap-2 bg-surface-950 border border-brand/40 rounded-xl p-2"><img src="" + pendingMealPhoto.dataUrl + "" class="w-12 h-12 object-cover rounded-lg" /><span class="text-[11px] text-brand font-bold flex-1">Foto anexada</span><button type="button" onclick="pendingMealPhoto=null;renderApp()" class="px-2 text-rose-400">✕</button></div>" : "";
+  const list = todayMeals.length ? todayMeals.map(m => "<div class="flex justify-between py-2 border-b subtle-border last:border-b-0 text-xs"><div><b class="text-white">" + escapeHtml(m.mealName) + "</b> <span class="text-slate-400">(" + m.calories + " kcal • P:" + m.protein + "g C:" + m.carbs + "g G:" + m.fat + "g)</span></div><button onclick="deleteLoggedMeal('" + m.id + "')" class="text-rose-400 px-2">✕</button></div>").join("") : "<p class="text-xs text-slate-400">Nenhuma refeição registrada hoje.</p>";
+  return "<div class="glass-card rounded-3xl p-4 mb-4"><div class="flex justify-between mb-3"><h3 class="font-display text-base font-black text-white">Chat Nutricional & Foto</h3>" + (mealChatTurns.length ? "<button type="button" onclick="clearMealChat()" class="px-2.5 py-1 rounded-full bg-surface-850 text-slate-300 text-[10px] font-bold">Limpar</button>" : "") + "</div><div class="space-y-3 max-h-96 overflow-y-auto mb-3">" + msgs + (aiLoading ? "<p class="text-xs text-brand font-bold text-center py-2 animate-pulse">Analisando refeição...</p>" : "") + "</div>" + prev + "<form onsubmit="sendMealChatMessage(event)" class="flex gap-2"><label class="p-2.5 rounded-xl bg-surface-850 border border-white/15 text-brand cursor-pointer">📸<input type="file" accept="image/*" onchange="handleMealPhotoUpload(event)" class="hidden" /></label><input id="meal-chat-input" type="text" placeholder="Descreva ou ajuste porções..." class="flex-1 rounded-xl border border-white/15 bg-surface-950 px-3 py-2 text-xs text-white outline-none" /><button type="submit" class="px-4 py-2 rounded-xl bg-brand text-slate-950 font-extrabold text-xs">Enviar</button></form>" + (lastPhotoAnalysis ? "<button type="button" onclick="logAnalyzedMealToToday()" class="mt-3 w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-xs">+ Registrar no Diário de Hoje (" + Math.round(lastPhotoAnalysis.calories) + " kcal)</button>" : "") + "</div><div class="glass-card rounded-3xl p-4"><h3 class="text-xs font-bold uppercase text-slate-400 mb-2">Refeições de Hoje (" + todayMeals.length + ")</h3>" + list + "</div>";
+}
+
 function renderDietaView() {
   const profile = getProfile();
   const nut = profile.nutrition;
@@ -5541,75 +5569,7 @@ function renderDietaView() {
   let subContentHtml = '';
 
   if (subTab === 'foto') {
-    subContentHtml = `
-      <div class="glass-card rounded-3xl p-4 mb-4">
-        <div class="flex items-center justify-between mb-3">
-          <div>
-            <h3 class="font-display text-base font-black text-white">Analisar Prato por Foto</h3>
-            <p class="text-[11px] text-slate-400">Tire uma foto ou envie da galeria para estimar kcal e macros.</p>
-          </div>
-          <span class="px-2.5 py-1 rounded-full bg-brand/15 text-brand text-[10px] font-extrabold">IA Visão</span>
-        </div>
-
-        <div class="mb-3"><label for="meal-photo-context" class="block text-[10px] font-bold uppercase tracking-wider text-slate-400 mb-1">Contexto da refeição (opcional)</label><input id="meal-photo-context" type="text" placeholder="Ex: Pós-treino, jantar fora, sem shoyu, 200g de arroz..." class="w-full rounded-xl border border-white/15 bg-surface-950 px-3 py-2.5 text-xs text-white placeholder-slate-500 outline-none focus:border-brand" /></div>
-        <label class="w-full py-3.5 px-4 rounded-full bg-gradient-to-r from-brand to-emerald-400 hover:brightness-105 text-slate-950 font-display font-black text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-emerald-500/20">
-          <span>📸 Tirar Foto ou Escolher Imagem</span>
-          <input type="file" accept="image/*" onchange="handleMealPhotoUpload(event)" class="hidden" ${aiLoading ? 'disabled' : ''} />
-        </label>
-
-        ${aiLoading ? `
-          <div class="mt-4 bg-surface-950/80 border subtle-border rounded-2xl p-5 text-center">
-            <div class="w-7 h-7 border-2 border-brand border-t-transparent rounded-full animate-spin mx-auto mb-2.5"></div>
-            <p class="text-xs font-bold text-brand">Analisando alimentos e porções com IA...</p>
-          </div>
-        ` : ''}
-
-        ${lastPhotoAnalysis ? `
-          <div class="mt-4 bg-surface-950/90 border border-brand/35 rounded-2xl p-4 fade-in">
-            ${lastPhotoPreview ? `<img src="${lastPhotoPreview}" alt="Refeição" class="w-full h-36 object-cover rounded-xl mb-3 border subtle-border" />` : ''}
-            <div class="flex items-center justify-between gap-2 mb-2">
-              <h4 class="font-display text-base font-black text-white">${escapeHtml(lastPhotoAnalysis.mealName)}</h4>
-              <span class="px-3 py-1 rounded-full bg-brand/15 text-brand text-xs font-extrabold">${Math.round(lastPhotoAnalysis.calories)} kcal</span>
-            </div>
-            <p class="text-[11px] text-slate-300 mb-3">${(lastPhotoAnalysis.items || []).map(escapeHtml).join(' • ')}</p>
-
-            <div class="grid grid-cols-3 gap-2 mb-3 text-center">
-              <div class="bg-surface-900 rounded-xl p-2 border subtle-border">
-                <span class="block text-[10px] text-slate-400">Proteína</span>
-                <span class="text-xs font-black text-brand">${Math.round(lastPhotoAnalysis.protein)}g</span>
-              </div>
-              <div class="bg-surface-900 rounded-xl p-2 border subtle-border">
-                <span class="block text-[10px] text-slate-400">Carboidrato</span>
-                <span class="text-xs font-black text-sky-400">${Math.round(lastPhotoAnalysis.carbs)}g</span>
-              </div>
-              <div class="bg-surface-900 rounded-xl p-2 border subtle-border">
-                <span class="block text-[10px] text-slate-400">Gordura</span>
-                <span class="text-xs font-black text-amber-400">${Math.round(lastPhotoAnalysis.fat)}g</span>
-              </div>
-            </div>
-
-            <p class="text-[11px] text-slate-300 bg-surface-900/80 rounded-xl p-2.5 mb-3">💡 ${escapeHtml(lastPhotoAnalysis.feedback)}</p>
-
-            <button onclick="logAnalyzedMealToToday()" class="w-full py-3 rounded-full bg-brand text-slate-950 font-extrabold text-xs">
-              + Registrar no Diário de Hoje
-            </button>
-          </div>
-        ` : ''}
-      </div>
-
-      <div class="glass-card rounded-3xl p-4">
-        <h3 class="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5">Refeições de Hoje (${todayMeals.length})</h3>
-        ${todayMeals.length > 0 ? todayMeals.map(m => `
-          <div class="flex items-center justify-between gap-2 py-2.5 border-b subtle-border last:border-b-0">
-            <div class="min-w-0 flex-1">
-              <p class="text-xs font-bold text-white truncate">${escapeHtml(m.mealName)} <span class="text-[10px] font-normal text-slate-500">• ${m.time}</span></p>
-              <p class="text-[11px] text-slate-400">${m.calories} kcal • P: ${m.protein}g • C: ${m.carbs}g • G: ${m.fat}g</p>
-            </div>
-            <button onclick="deleteLoggedMeal('${m.id}')" class="p-1.5 rounded-lg bg-surface-850 text-rose-400 text-xs">✕</button>
-          </div>
-        `).join('') : '<p class="text-xs text-slate-400 py-2">Nenhuma refeição registrada hoje.</p>'}
-      </div>
-    `;
+    subContentHtml = renderMealChatView(todayMeals);
   } else if (subTab === 'plano') {
     const plan = nut.dietPlan;
     subContentHtml = `
@@ -6555,7 +6515,7 @@ Object.assign(window, {
   toggleWorkoutAiReference,
   moveWorkoutSplit,
   setDietaSubTab,
-  handleMealPhotoUpload,
+  handleMealPhotoUpload, sendMealChatMessage, clearMealChat,
   logAnalyzedMealToToday,
   deleteLoggedMeal,
   generateAiPlanFromGoal,
