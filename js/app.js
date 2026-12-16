@@ -4076,6 +4076,27 @@ function dismissWorkoutCheckin() {
   closeModal();
 }
 
+function formatElapsedSessionTime(startedAt) {
+  if (!startedAt) return "00:00";
+  const elapsedSec = Math.max(0, Math.floor((Date.now() - Number(startedAt)) / 1000));
+  const hrs = Math.floor(elapsedSec / 3600);
+  const mins = Math.floor((elapsedSec % 3600) / 60);
+  const secs = elapsedSec % 60;
+  const pad = n => String(n).padStart(2, "0");
+  return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)}` : `${pad(mins)}:${pad(secs)}`;
+}
+
+if (typeof window !== "undefined" && !window.__pumpTotalTimeInterval) {
+  window.__pumpTotalTimeInterval = setInterval(() => {
+    const startedAt = Number(document.querySelector("[data-session-started-at]")?.dataset.sessionStartedAt || 0);
+    if (!startedAt || document.hidden) return;
+    const formatted = formatElapsedSessionTime(startedAt);
+    document.querySelectorAll("[data-session-started-at]").forEach(el => {
+      el.textContent = formatted;
+    });
+  }, 1000);
+}
+
 function renderTreinarView() {
   const profile = getProfile();
   const visibleSplits = getVisibleSplits();
@@ -4238,7 +4259,10 @@ function renderTreinarView() {
           <button type="button" onclick="navigateExerciseCard(-1, event, '${escapeAttr(split.id)}')" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
 
           <div class="text-center min-w-0 flex-1">
-            <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Exercício ${safeIdx + 1} de ${totalEx}</span>
+            <div class="flex items-center justify-center gap-2 flex-wrap">
+                <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Exercício ${safeIdx + 1} de ${totalEx}</span>
+                ${session?.startedAt ? `<span class="px-2 py-0.5 rounded-full bg-surface-850 border subtle-border text-[10px] font-extrabold text-slate-200 tabular-nums">Tempo total <span data-session-started-at="${Number(session.startedAt)}">${formatElapsedSessionTime(session.startedAt)}</span></span>` : ""}
+              </div>
             <div class="flex items-center justify-center gap-1.5 mt-0.5">
               <h3 class="font-display text-base font-black text-white truncate">${escapeHtml(ex.name)}</h3>
               <button type="button" onclick="openExerciseVideoModal('${ex.id}')" class="w-6 h-6 rounded-full bg-brand/15 text-brand flex items-center justify-center shrink-0 text-[10px]">▶</button>
