@@ -469,15 +469,42 @@ function captureCurrentLocation(inputId, statusId) {
   }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 60000 });
 }
 
+window.__pumpCardioPanelOpen = Boolean(window.__pumpCardioPanelOpen);
+window.toggleCardioPanel = function() {
+  window.__pumpCardioPanelOpen = !window.__pumpCardioPanelOpen;
+  if (typeof renderApp === "function") renderApp();
+};
+
 function renderCardioStartPanel() {
   const options = ACTIVITY_TYPES.filter(type => CARDIO_ACTIVITY_TYPES.has(type.id))
     .map(type => `<option value="${type.id}">${type.label}</option>`).join('');
+  const isOpen = Boolean(window.__pumpCardioPanelOpen);
+
+  if (!isOpen) {
+    return `
+      <section class="glass-card mb-3 rounded-2xl border border-emerald-500/20 px-3.5 py-2.5 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <span class="text-xs font-black text-brand shrink-0">GPS</span>
+          <span class="text-xs font-bold text-slate-200 truncate">Cardio (GPS ou manual)</span>
+        </div>
+        <button type="button" onclick="toggleCardioPanel()" class="shrink-0 px-3 py-1.5 rounded-full bg-surface-850 hover:bg-surface-800 text-brand text-[11px] font-extrabold border subtle-border">
+          Abrir opções
+        </button>
+      </section>
+    `;
+  }
+
   return `
     <section class="glass-card mb-4 rounded-3xl border border-emerald-500/25 p-4">
-      <div class="mb-3">
-        <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Cardio com GPS</span>
-        <h3 class="font-display text-lg font-black text-white">Registre seu percurso</h3>
-        <p class="mt-1 text-[11px] text-slate-400">Distância, tempo e ritmo/velocidade ao vivo. Mantenha o app aberto durante o trajeto.</p>
+      <div class="mb-3 flex items-start justify-between gap-2">
+        <div>
+          <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Cardio com GPS</span>
+          <h3 class="font-display text-lg font-black text-white">Registre seu percurso</h3>
+          <p class="mt-1 text-[11px] text-slate-400">Distância, tempo e ritmo/velocidade ao vivo. Mantenha o app aberto durante o trajeto.</p>
+        </div>
+        <button type="button" onclick="toggleCardioPanel()" class="shrink-0 px-3 py-1.5 rounded-full bg-surface-850 hover:bg-surface-800 text-slate-300 text-[11px] font-bold border subtle-border">
+          Esconder
+        </button>
       </div>
       <div class="grid grid-cols-[1fr_auto] gap-2">
         <select id="training-cardio-type" aria-label="Modalidade cardio" class="min-w-0 rounded-xl border border-white/10 bg-surface-950 px-3 py-3 text-xs font-bold text-white">${options}</select>
@@ -4261,7 +4288,7 @@ function renderTreinarView() {
           <div class="text-center min-w-0 flex-1">
             <div class="flex items-center justify-center gap-2 flex-wrap">
                 <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Exercício ${safeIdx + 1} de ${totalEx}</span>
-                ${session?.startedAt ? `<span class="px-2 py-0.5 rounded-full bg-surface-850 border subtle-border text-[10px] font-extrabold text-slate-200 tabular-nums">Tempo total <span data-session-started-at="${Number(session.startedAt)}">${formatElapsedSessionTime(session.startedAt)}</span></span>` : ""}
+                ${session?.startedAt ? `<span class="px-3 py-1 rounded-full bg-surface-850 border border-brand/35 text-xs font-black text-white tabular-nums">Tempo total <span class="text-brand" data-session-started-at="${Number(session.startedAt)}">${formatElapsedSessionTime(session.startedAt)}</span></span>` : ""}
               </div>
             <div class="flex items-center justify-center gap-1.5 mt-0.5">
               <h3 class="font-display text-base font-black text-white truncate">${escapeHtml(ex.name)}</h3>
