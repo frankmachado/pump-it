@@ -4275,8 +4275,7 @@ function renderTreinarView() {
     };
 
     bodyHtml = `
-      ${hasActiveSession ? `<div class="mb-2 rounded-xl border border-amber-400/20 bg-amber-400/5 px-3 py-2 text-[9px] text-amber-200/80 break-words">Última troca: ${escapeHtml(indexDebug || 'nenhuma')}</div>` : ''}
-      <div
+<div
         ontouchstart="handleCardTouchStart(event)"
         ontouchend="handleCardTouchEnd(event)"
         data-split-id="${escapeAttr(split.id)}"
@@ -4286,10 +4285,13 @@ function renderTreinarView() {
           <button type="button" onclick="navigateExerciseCard(-1, event, '${escapeAttr(split.id)}')" class="w-10 h-10 rounded-full bg-surface-850 hover:bg-surface-800 text-white flex items-center justify-center font-black text-sm shrink-0">←</button>
 
           <div class="text-center min-w-0 flex-1">
-            <div class="flex items-center justify-center gap-2 flex-wrap">
-                <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Exercício ${safeIdx + 1} de ${totalEx}</span>
-                ${session?.startedAt ? `<span class="px-3 py-1 rounded-full bg-surface-850 border border-brand/35 text-xs font-black text-white tabular-nums">Tempo total <span class="text-brand" data-session-started-at="${Number(session.startedAt)}">${formatElapsedSessionTime(session.startedAt)}</span></span>` : ""}
+            ${session?.startedAt ? `
+              <div class="mb-1.5 flex flex-col items-center justify-center">
+                <span class="text-[10px] font-bold uppercase tracking-widest text-slate-400">Tempo total</span>
+                <span class="font-display text-2xl sm:text-3xl font-black text-white tabular-nums leading-none tracking-tight mt-0.5" data-session-started-at="${Number(session.startedAt)}">${formatElapsedSessionTime(session.startedAt)}</span>
               </div>
+            ` : ""}
+            <span class="text-[10px] font-bold uppercase tracking-wider text-brand">Exercício ${safeIdx + 1} de ${totalEx}</span>
             <div class="flex items-center justify-center gap-1.5 mt-0.5">
               <h3 class="font-display text-base font-black text-white truncate">${escapeHtml(ex.name)}</h3>
               <button type="button" onclick="openExerciseVideoModal('${ex.id}')" class="w-6 h-6 rounded-full bg-brand/15 text-brand flex items-center justify-center shrink-0 text-[10px]">▶</button>
